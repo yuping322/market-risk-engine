@@ -2,6 +2,8 @@
 
 A 股市场风格与组合风险分析 · 0.4.0
 
+**[交付索引](docs/DELIVERIES.md)** · [历史行业与估值恢复](docs/acceptance/history.md) · [模拟研究观察与跨项目验收](docs/acceptance/research-90.md)
+
 **[研究台与本版验收](docs/V04.md)** · [数据](docs/DATA.md) · [风格、状态与风险](docs/RESEARCH.md) · [组合与账本](docs/PORTFOLIO.md) · [运行验收](docs/SERVICE.md) · [旧输入逐项处置](docs/factor-disposition.csv)
 
 **[查看最新日报](https://github.com/yuping322/market-risk-engine/blob/reports/latest/market.md)** · [日报归档](https://github.com/yuping322/market-risk-engine/tree/reports/daily) · [周报](https://github.com/yuping322/market-risk-engine/tree/reports/weekly) · [月报](https://github.com/yuping322/market-risk-engine/tree/reports/monthly) · [运行状态](https://github.com/yuping322/market-risk-engine/blob/reports/latest/status.json) · [Actions](https://github.com/yuping322/market-risk-engine/actions)
