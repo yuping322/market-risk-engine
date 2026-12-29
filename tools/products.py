@@ -6,7 +6,7 @@ import tempfile
 
 from market_risk.checks import validate_risk
 from market_risk.release import dump, verify
-from market_risk_client import Store, product_root, sha, timestamp, open_product
+from market_risk_client import CorruptObject, Store, product_root, sha, timestamp, open_product
 from .publish import current, publish, revision_info
 
 
@@ -45,8 +45,12 @@ def promote(store, key, kind, run, snapshot, known, deadline, ident, revision, i
     if index["releases"]:
         prev = index["releases"][-1]
         if prev.get("identity") == identity and prev["day"] == m["asof"] and prev["source"] == snapshot:
-            open_product(store.root, universe=key, kind=kind, cache=store.cache).latest()
-            return prev["id"]
+            try:
+                open_product(store.root, universe=key, kind=kind, cache=store.cache).latest()
+            except (CorruptObject, FileNotFoundError):
+                pass
+            else:
+                return prev["id"]
     data.update(known_at=known.isoformat(), valid_until=deadline.isoformat())
     if kind == "market":
         data["clock"] = "computed_at"

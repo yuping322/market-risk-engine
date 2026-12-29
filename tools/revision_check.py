@@ -186,7 +186,12 @@ def main():
             raise ValueError("source and destination must be separate")
         pointer, meta, tables = read_archive(store)
         lake = Lake(root, cache, snapshot=meta["base_snapshot"])
-        closed, _ = lake.calendar(datetime.now(TZ))
+        now = datetime.now(TZ)
+        closed, _ = lake.calendar(now)
+        if os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+            observed = timestamp(meta["observed_at"]).astimezone(TZ)
+            if observed.strftime("%Y-%m") != now.strftime("%Y-%m") or meta["through"] not in closed[-5:]:
+                raise ValueError("scheduled history revision is not current")
         days = [d for d in closed if meta["first"] <= d <= meta["through"]]
         if len(days) != 320 or lake.created > timestamp(meta["observed_at"]):
             raise ValueError("base calendar or receipt")

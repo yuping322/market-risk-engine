@@ -15,6 +15,9 @@ def test_observation_only(tmp_path, monkeypatch):
     data.to_parquet("panel.parquet")
 
     class Lake:
+        def confirm(self, day, now):
+            assert day == "2024-06-28"
+
         def __init__(self, root, cache):
             self.store = Store(root, cache)
             self.id = "test"

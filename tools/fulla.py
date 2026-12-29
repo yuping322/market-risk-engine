@@ -32,8 +32,12 @@ FIELDS = {
 }
 
 
+class PendingSource(ValueError):
+    """A verified, older receipt can defer an early probe only."""
+
+
 class Lake:
-    def __init__(self, root, cache, *, snapshot=None):
+    def __init__(self, root, cache, *, snapshot=None, include_history=True):
         self.store = Store(root, cache)
         self.id = self.store.read("snapshots/CURRENT").decode().strip() if snapshot is None else snapshot
         if not re.fullmatch("snap_[0-9]{14}_[a-f0-9]{10}", self.id):
@@ -42,7 +46,7 @@ class Lake:
         if self.doc["snapshot_id"] != self.id or self.doc["status"] != "COMMITTED":
             raise ValueError("uncommitted source")
         self.created = timestamp(self.doc["created_at"])
-        self.history = pin(self.store) if snapshot is None else None
+        self.history = pin(self.store) if include_history and snapshot is None else None
         self.partitions = {}
         self.names = {p["dataset"] for p in self.doc["partitions"]}
 
@@ -191,7 +195,34 @@ class Lake:
         closed = [s for s in sessions if s <= cutoff]
         if not closed or len(closed) == len(sessions) or self.created > now:
             raise ValueError("unconfirmed exchange calendar or future source")
+        self.last_session = sessions[-1]
         return closed, sessions[len(closed)]
+
+    def confirm(self, day, now):
+        """Require an actual FullA publish receipt for this pinned, committed snapshot."""
+        from .brief import TZ
+        from datetime import datetime
+
+        doc = json.loads(self.store.read("manifest.json"))
+        receipt = doc["routine"]
+        close = datetime.fromisoformat(day + "T15:00:00").replace(tzinfo=TZ)
+        if (
+            self.store.read("snapshots/CURRENT").decode().strip() != self.id
+            or doc["v2_snapshot_id"] != self.id
+            or receipt["snapshot"] != self.id
+            or any(receipt.get(flag) or doc.get(flag) for flag in ("preview", "dry_run", "skipped"))
+            or not self.created <= timestamp(doc["updated_at_utc"]) <= now
+        ):
+            raise ValueError("unconfirmed publication")
+        if receipt["through"] < day:
+            raise PendingSource("upstream not yet current")
+        if receipt["through"] != day or self.created < close:
+            raise ValueError("wrong source session")
+        for name in ("stock_daily", "index_daily", "stock_valuation"):
+            entry = receipt["coverage"][name]
+            if entry["latest"] != day or entry["rows"] <= 0 or entry["state"] not in ("checked", "ok"):
+                raise ValueError("missing closing data")
+        return doc["updated_at_utc"]
 
     def panels(self, sessions, folder, with_index=True, *, days=LONG_HISTORY):
         if not isinstance(days, int) or days < DISPLAY:

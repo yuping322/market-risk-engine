@@ -81,10 +81,18 @@ def fetch(code):
     return {}
 
 
-def calculate(prices, now):
+def calculate(prices, now, expected=None):
     cutoff = now.date() if now.hour >= 16 else now.date() - timedelta(days=1)
     axis = sorted(d for d in prices["sh000300"] if d <= cutoff)
-    if len(axis) < 61 or (cutoff - axis[-1]).days > 14:
+    if not expected:
+        # If the exchange calendar is unavailable, never accept a previous weekday
+        # on the assumption that a missing close is a holiday.
+        while cutoff.weekday() >= 5:
+            cutoff -= timedelta(days=1)
+        expected = cutoff.isoformat()
+    if not axis or axis[-1].isoformat() != expected:
+        raise ValueError("public quotes do not match completed session")
+    if len(axis) < 61:
         raise ValueError("insufficient or stale index data")
     result = {}
     for code, series in prices.items():
@@ -110,7 +118,8 @@ def brief(root, period="daily"):
     now = datetime.now(TZ)
     with ThreadPoolExecutor(4) as pool:
         prices = dict(zip(CODES, pool.map(fetch, CODES)))
-    day, rows = calculate(prices, now)
+    expected = os.environ.get("EXPECTED_DAY")
+    day, rows = calculate(prices, now, expected)
     if period == "monthly" and os.environ.get("GITHUB_EVENT_NAME") == "schedule":
         if day[:7] != now.strftime("%Y-%m") or (Path(root) / "monthly" / (day[:7] + ".md")).exists():
             print("No new monthly index bulletin due.")
@@ -126,7 +135,11 @@ def brief(root, period="daily"):
             and last.get("format_version") == 2
             and last.get("indices") == rows
             and (Path(root) / "latest/status.json").is_file()
-            and json.loads((Path(root) / "latest/status.json").read_text())["status"] == "index_only"
+            and last.get("status") == "index_only"
+            and json.loads((Path(root) / "latest/status.json").read_text())
+            == {k: last[k] for k in ("day", "status", "source", "checked_at", "research_only")}
+            and (Path(root) / "latest/market.md").is_file()
+            and (Path(root) / "latest/market.md").read_text().startswith("# " + day)
         ):
             print((Path(root) / "latest/market.md").read_text())
             return
@@ -155,7 +168,7 @@ def brief(root, period="daily"):
         lines += ["", "缺少可对齐数据的指数有 " + "、".join(missing)]
     lines += [
         "",
-        f"来源为腾讯行情日线，上海时间 {now:%Y-%m-%d %H:%M} 查询。表中日期取已收盘的最近共同交易日，休市和源延迟均可能使日期滞后。",
+        f"来源为腾讯行情日线，上海时间 {now:%Y-%m-%d %H:%M} 查询。表中日期已按应到收盘日核对。",
     ]
     if period != "daily":
         n = "5" if period == "weekly" else "20"

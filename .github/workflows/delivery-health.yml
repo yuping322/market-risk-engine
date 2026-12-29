@@ -1,0 +1,102 @@
+name: Delivery health
+on:
+  schedule:
+    - cron: '16 15 * * 1-5'
+    - cron: '37 0 * * 1-6'
+    - cron: '16 1 * * 1-6'
+  workflow_dispatch:
+    inputs:
+      preview:
+        type: boolean
+        description: Check without writing Drive or opening issues
+        default: true
+  workflow_call:
+    inputs:
+      session_only:
+        type: boolean
+        required: true
+    outputs:
+      day:
+        value: ${{ jobs.check.outputs.day }}
+    secrets:
+      RCLONE_CONF:
+        required: false
+permissions:
+  contents: read
+  issues: write
+jobs:
+  check:
+    if: github.repository_id == '1515995750' && github.repository == 'yuping322/market-risk-engine' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    outputs:
+      day: ${{ steps.check.outputs.day }}
+      status: ${{ steps.check.outputs.status }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: "!inputs.session_only"
+        with:
+          ref: reports
+          path: public
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install inspection dependencies
+        env:
+          SESSION_ONLY: ${{ inputs.session_only || false }}
+        run: |
+          sudo apt-get -o Acquire::Retries=4 update -qq
+          sudo apt-get -o Acquire::Retries=4 install -y -qq rclone
+          if [[ "$SESSION_ONLY" == true ]]; then
+            python -m pip install -q -r tools/cloud-constraints.txt
+          else
+            python -m pip install -q -e . -c tools/cloud-constraints.txt
+          fi
+      - id: check
+        name: Verify calendar or inspect actual delivery
+        env:
+          CONF: ${{ secrets.RCLONE_CONF }}
+          LAKE: ${{ vars.GDRIVE_LAKE_PATH || 'gdrive:Shared_Quant_Market_Data_FullA' }}
+          OUTPUT: ${{ vars.GDRIVE_RISK_PATH || 'gdrive:Shared_Quant_Market_Risk' }}
+          SESSION_ONLY: ${{ inputs.session_only || false }}
+          PREVIEW: ${{ inputs.preview || false }}
+          PYTHONPATH: src
+          RCLONE_TPSLIMIT: '6'
+        run: |
+          set -euo pipefail
+          if [[ -z "$CONF" ]]; then
+            echo status=missing_config >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          umask 077
+          export RCLONE_CONFIG="$RUNNER_TEMP/delivery.conf"
+          log="$RUNNER_TEMP/delivery.log"
+          trap 'unlink "$RCLONE_CONFIG"; if [[ -f "$log" ]]; then unlink "$log"; fi' EXIT
+          printf '%s\n' "$CONF" > "$RCLONE_CONFIG"
+          unset CONF
+          python -m tools.delivery > "$log" 2>&1
+      - name: Report fixed check categories only
+        if: always() && !inputs.session_only
+        env:
+          STATUS: ${{ steps.check.outputs.status || 'unverified' }}
+          CHECKS: ${{ steps.check.outputs.checks || 'runner' }}
+          PREVIEW: ${{ inputs.preview || false }}
+          OUTCOME: ${{ steps.check.outcome }}
+        run: |
+          echo "Delivery · $STATUS · $CHECKS · runner $OUTCOME · preview $PREVIEW" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$STATUS" != verified ]]; then echo "::warning::Delivery $STATUS · $CHECKS"; fi
+  incident:
+    needs: check
+    if: always() && !inputs.session_only && !inputs.preview && needs.check.result != 'skipped'
+    uses: ./.github/workflows/incident.yml
+    permissions:
+      issues: write
+    with:
+      mode: delivery
+      recovered: ${{ needs.check.result == 'success' && needs.check.outputs.status == 'verified' }}

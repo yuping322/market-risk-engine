@@ -23,3 +23,11 @@ def research_view(client, project):
         "project": project,
         "data": result,
     }
+
+
+def joint_research_view(project, *, expected_day, **kwargs):
+    """Bind all requested research views to one verified daily release."""
+    from . import open_joint
+
+    clients = open_joint(expected_day=expected_day, **kwargs)
+    return {key: research_view(client, project) for key, client in clients.items()}

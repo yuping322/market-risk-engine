@@ -9,6 +9,9 @@ on:
         type: string
       end:
         type: string
+      early:
+        type: boolean
+        default: false
       preview:
         type: boolean
         default: false
@@ -19,8 +22,17 @@ permissions:
   contents: write
   issues: write
 jobs:
+  session:
+    if: inputs.mode != 'backfill'
+    uses: ./.github/workflows/delivery-health.yml
+    with:
+      session_only: true
+    secrets:
+      RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
   bulletin:
+    needs: session
     if: >-
+      always() && !cancelled() &&
       github.repository_id == '1515995750' && github.repository == 'yuping322/market-risk-engine' &&
       github.ref == 'refs/heads/main' &&
       contains(fromJSON('["schedule","workflow_dispatch","repository_dispatch"]'), github.event_name) &&
@@ -34,6 +46,7 @@ jobs:
       cancel-in-progress: false
     env:
       MODE: ${{ inputs.mode }}
+      EXPECTED_DAY: ${{ needs.session.outputs.day }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -95,18 +108,13 @@ jobs:
         id: source
         env:
           CONF: ${{ secrets.RCLONE_CONF }}
-          MODE: ${{ inputs.mode }}
-          PREVIEW: ${{ inputs.preview }}
         run: |
           if [[ -n "$CONF" ]]; then
             echo full=true >> "$GITHUB_OUTPUT"
-          elif [[ "$MODE" == backfill ]]; then
-            echo "::error::Backfill requires RCLONE_CONF"
-            exit 1
           else
             echo status=missing_config >> "$GITHUB_OUTPUT"
-            echo "::warning::Drive missing_config. No private release."
-            if [[ "$PREVIEW" == true ]]; then exit 1; fi
+            echo "::error::Drive missing_config. No private release."
+            exit 1
           fi
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         if: steps.source.outputs.full == 'true'
@@ -128,6 +136,7 @@ jobs:
         env:
           CONF: ${{ secrets.RCLONE_CONF }}
           MODE: ${{ inputs.mode }}
+          EARLY: ${{ inputs.early }}
           START: ${{ inputs.start }}
           END: ${{ inputs.end }}
           PREVIEW: ${{ inputs.preview }}
@@ -155,33 +164,21 @@ jobs:
           echo "Drive · $RESULT" >> "$GITHUB_STEP_SUMMARY"
           if [[ "$RESULT" == *observation_only ]]; then
             echo "::warning::Observation only. Full research and risk pointers were not advanced."
+            if [[ "$RESULT" == verified_observation_only ]]; then exit 1; fi
           fi
   incident:
-    needs: [bulletin, drive]
+    needs: [session, bulletin, drive]
     if: >-
-      always() && !cancelled() && !inputs.preview &&
-      needs.drive.result != 'skipped'
+      always() && !inputs.preview && needs.drive.result != 'skipped' &&
+      (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') ||
+       !contains(fromJSON('["waiting_upstream","not_due"]'), needs.drive.outputs.status))
+    uses: ./.github/workflows/incident.yml
     permissions:
       issues: write
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    env:
-      MODE: ${{ inputs.mode }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - name: Track incident
-        env:
-          DRIVE: ${{ needs.drive.outputs.status }}
-          GH_TOKEN: ${{ github.token }}
-          RESULT: ${{ contains(needs.*.result, 'failure') && 'failure' || 'success' }}
-        run: |
-          set -euo pipefail
-          title="[market-risk] $MODE failed"
-          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          issue=$(gh issue list --state open --json number,title,author --jq ".[] | select(.title==\"$title\" and .author.login==\"app/github-actions\") | .number" | head -1)
-          if [[ "$RESULT" == failure ]]; then
-            if [[ -z "$issue" ]]; then gh issue create -t "$title" -b "$url"
-            else gh issue comment "$issue" -b "$url"; fi
-          elif [[ -n "$issue" && "$DRIVE" =~ ^(verified_current|verified_existing|archive_only)$ ]]; then
-            gh issue close "$issue" -c "Recovered $url"
-          fi
+    with:
+      mode: ${{ inputs.mode }}
+      recovered: >-
+        ${{ needs.drive.result == 'success' &&
+            (inputs.mode == 'backfill' || (needs.bulletin.result == 'success' && needs.session.result == 'success')) &&
+            ((inputs.mode == 'daily' && contains(fromJSON('["verified_current","verified_existing"]'), needs.drive.outputs.status)) ||
+             (inputs.mode != 'daily' && needs.drive.outputs.status == 'archive_only')) }}

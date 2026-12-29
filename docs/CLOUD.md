@@ -16,7 +16,7 @@
 
 只有原仓库 main 分支的计划任务、手工触发和预设的上游事件可以运行发布任务。拉取请求仅执行只读 CI。CI 会对已拉取的全分支历史运行 Gitleaks，校验工作流语法，并测试公开简报与 Drive 数据隔离。收录任何新的 Actions 依赖时，固定完整提交哈希，核实来源。
 
-公开指数版在上海时间 16 时前排除当天行情，以沪深 300 的交易日对齐。至少要求中证 1000、沪深 300 和第三个指数，缺失单列。最长容许 14 个日历日的休市或延迟，日期取自源数据。连续重跑同一份指数数据只保留一次提交。完整模型以 FullA 的交易日历为准，禁止用旧行情冒充应有的收盘日。
+公开指数版在上海时间 16 时前排除当天行情，以沪深 300 的交易日对齐。至少要求中证 1000、沪深 300 和第三个指数，缺失单列。独立只读任务从已提交的交易日历给出应到日期，公开任务只接收 ISO 日期。行情必须精确匹配。日历不可用时公开任务按最近已收盘工作日保守检查，遇到无法确认的休市就保留旧报告，日历故障仍告警。连续重跑同一份指数数据只保留一次提交。完整模型以 FullA 的交易日历为准，禁止用旧行情冒充应有的收盘日。
 
 ## 一次性启用 Drive
 
@@ -33,15 +33,32 @@
 
 均按上海时间。计划时间可能因 GitHub 队列延迟。
 
-- 周一至周五 20:37 及次日 06:17 查询上游公开的 routine-data-update.yml 最近运行。最近三小时有最新成功运行才提前计算。另保留 `repository_dispatch` 事件 `qdata-published` 入口，无需接收外部参数。未修改上游仓库或配置跨仓库写令牌。
-- 周一至周五 21:47、23:47 以及周二至周六 07:17、09:07 独立检查。即使上游查询失败也会运行。休市沿用最近实际收盘日，同一上游快照、同一日期和同一代码版本直接复用。
+- 周一至周五 20:37 及次日 06:17 提前检查 FullA 实际发布。已确认上一日回执但新数据尚未到时显示 waiting_upstream，不算当日成功，也不关闭故障单。另保留 `repository_dispatch` 事件 `qdata-published` 入口，无需接收外部参数。未修改上游仓库或配置跨仓库写令牌。
+- 周一至周五 21:47、23:47 以及周二至周六 07:17、08:03 例行核对，数据未到会失败并告警。08:03 至开盘留有 87 分钟，排队和计算仍可能超时。休市沿用最近实际收盘日。相同输入、运行环境、代码和触发类别通过回读后可复用。
 - 周日 10:17 运行 [周报](https://github.com/yuping322/market-risk-engine/actions/workflows/weekly-research.yml)。周一至周五 23:37 检查 [月报](https://github.com/yuping322/market-risk-engine/actions/workflows/monthly-calibration.yml)，完整模式按当月首个交易日，指数模式按本月首份可用简报。手动运行会强制生成。风险候选模型只展示样本外比较，不会自动替换。
 - [历史回放](https://github.com/yuping322/market-risk-engine/actions/workflows/backfill.yml) 的 start、end 都要填已收盘的交易日，含首尾，单次不超过 20 个交易日。按当前固定快照重建历史，标记 replay。不会改动 CURRENT 或实时历史索引。未授权 Drive 时该任务拒绝运行。
 - Drive 写入串行执行，公开报告按日、周、月分别控制并发。异常按任务类型更新同一个 GitHub Issue，恢复后自动关闭。公开简报附件保留 14 天。先看对应 Actions 运行，再按需重跑失败任务。不能以回放恢复 CURRENT。研究复现使用旧版本 ID 与当时的 as_of。
 
+## 每日交付巡检
+
+[Delivery health](https://github.com/yuping322/market-risk-engine/actions/workflows/delivery-health.yml) 独立于日报，周一至周五 23:16、周一至周六 08:37 和 09:16 检查实际产物。即使日报从未启动，也可发现缺报。检查结果按上海检查日期写入 Drive 的 `health/daily/YYYY/MM/DD/<运行号>-<尝试号>/health.md` 和 `health.json`。手动运行默认 preview，只检查，不写入、不发告警。预览成功表示检查程序执行完毕，实际结果看摘要。
+
+|摘要|如何处理|
+|---|---|
+|verified|同一应到日的公开简报、FullA 回执和自动联合发布通过。仍要按[跨月规则](SERVICE.md)单独验收|
+|upstream、source、calendar|检查上游清单、指针、快照提交、交易日历及读取权限。试跑和跳过不会产生可用的新回执|
+|public、joint|检查公开分支和双池模型及报告。手工发布、回放、观察、过期与错版都不能证明自动交付|
+|weights_due、weights_expired|中证 1000 最新有效权重距 45 日上限剩 10 天以内会预警。应到日超过上限失败|
+|calendar_due、history_due|日历距离末个交易日不超过 30 天，或每月 6 日结束后仍无当月历史修订。核对上游刷新及历史核验|
+|missing_config、unverified、runner|查 Actions 配置、依赖安装及 Drive 权限。检查器无法启动或写入时可能没有 Drive 记录|
+
+[异常单](https://github.com/yuping322/market-risk-engine/issues)按任务归集。预警也会开单，只有对应检查恢复才自动关闭。定时任务取消或超时另有完成事件检查。GitHub 全站或整个仓库调度停摆会同时影响日报和巡检，外部观察应核对巡检本身的运行时间。08:50 尚无当次结果时记录缺口，开盘前再核对。次晨补到可满足开盘前可见，跨月连续验收仍要求收盘当日发布。
+
+同一输入复用时若清单指向的核心文件缺失或摘要不符，下一次正式运行重新计算，生成新发布号并回读。原文件原样保留。指针损坏、权限异常或上游中途换版会阻止联合更新。请先排查对应异常，再重跑日报。禁止手改索引或以回放替代当天结果。
+
 ## 完整数据契约
 
-每次只读取一次上游 snapshots/CURRENT，校验 COMMITTED、分区路径、版本号、提交标记及文件摘要后读取最近窗口。默认请求 509 个交易日，首日用于基准涨跌计算，252 日预热，最多 256 日风格历史。模型仍用 180 日估计。短前缀按池单独检查，长分位不够保持缺失。沪深 300 用于估计 Beta，broad 为可用股票市值加权，csi1000 使用 000852.SH 最近可用成分权重，最多前推 45 个日历日。此处的基准收益由昨日股票权重重建，可能与公布指数不同。
+每次固定上游 snapshots/CURRENT，核对根 manifest.json 的 v2_snapshot_id、routine.snapshot、through、写入时刻及行情、指数、估值的实际末日。计算结束和联合指针推进前再次核对。历史回放不套用当日发布条件。读取器校验 COMMITTED、分区路径、版本号、提交标记及文件摘要后读取最近窗口。默认请求 509 个交易日，首日用于基准涨跌计算，252 日预热，最多 256 日风格历史。模型仍用 180 日估计。短前缀按池单独检查，长分位不够保持缺失。沪深 300 用于估计 Beta，broad 为可用股票市值加权，csi1000 使用 000852.SH 最近可用成分权重，最多前推 45 个日历日。此处的基准收益由昨日股票权重重建，可能与公布指数不同。
 
 行情表换手率按小数转为百分点。缺失时使用 FullA daily_basic 追加的 turnover_ratio 原始百分点，历史表单位需在首次实盘接源时核对。财务只使用更早公告，行业优先使用当时已观察到的分类，缺失时可按下述有效区间重建。模型要求最近 181 日估计窗口行业权重覆盖至少 90%，完整 FullA 估值每日不少于 4000 只，模型权重覆盖至少 90%，实现收益权重至少 95%，六项指标齐备，风险共同样本至少 60 日。集合或风险模型不合格时不能推进正式版本。
 
@@ -66,10 +83,13 @@ operations/<id>.json
 可在本地仓库运行 `python -m pip install './src/market_risk_client[tables]'`。独立包无模型依赖。只读 JSON 时可省略 tables。远程读取需要 rclone，传入同步到本地的根目录即可离线读取。为复现固定代码和数据版本。
 
 ```python
-from market_risk_client import open_client
+from market_risk_client import open_client, open_joint
 from market_risk_client.consumers import research_view
 
-client = open_client(universe="csi1000")
+# 下游调度器提供应到交易日，示例日期需要替换。不要从待验报告倒推日期。
+pools = open_joint(expected_day="2026-12-29")
+client = pools["csi1000"]
+assert pools["broad"].record["id"] == client.record["id"]
 snapshot = client.market.latest()
 risk = client.risk.latest()
 styles = client.styles.latest()
@@ -82,7 +102,7 @@ pinned = open_client(universe="csi1000", release_id=client.record["id"],
 assert pinned.risk.latest()["schema_version"] == "risk_model/2.0"
 ```
 
-每个客户端固定读取一次指针。as_of 需要带时区，读不到未来发布的修订。latest 拒绝过期、未知版本、摘要错误或时点不一致的数据。history 按查询截止时刻可见的每个交易日最后一次发布取值，逐日回测应逐决策时刻构造客户端。默认缓存目录为 ~/.cache/market-risk，缓存文件按摘要复核。
+独立客户端 0.5.0 的 open_joint 只取一次联合指针，四份数据全部校验通过后返回双池。可用 joint_research_view(project, expected_day=...) 一次读取两池的指定项目视图。独立产品可分批更新，不能混用多个 latest。as_of 需要带时区，读不到未来发布的修订。latest 拒绝过期、未知版本、摘要错误或时点不一致的数据。history 按查询截止时刻可见的每个交易日最后一次发布取值，逐日回测应逐决策时刻构造客户端。默认缓存目录为 ~/.cache/market-risk，缓存文件按摘要复核。
 
 |下游项目|只读用途|
 |---|---|
@@ -98,7 +118,7 @@ assert pinned.risk.latest()["schema_version"] == "risk_model/2.0"
 
 ## 发布回读与研究字段
 
-Actions 摘要的 Drive 行区分 missing_config、preview_only、verified_current、verified_existing、archive_only、not_due 和 failed。预览缺配置会失败。日报在更新 CURRENT 或复用版本后，从两个股票池分别读回当前市场快照和风险模型，检查版本、摘要和截止时点。跳过和仅归档的任务不能作为新日报凭证。公开分支始终只给指数结果。
+Actions 摘要的 Drive 行区分 missing_config、preview_only、verified_current、verified_existing、archive_only、not_due 和 failed。正式或预览缺配置均失败。日报在更新 CURRENT 或复用版本后，从两个股票池分别读回当前市场快照和风险模型，检查版本、摘要和截止时点。跳过和仅归档的任务不能作为新日报凭证。公开分支始终只给指数结果。
 
 完整快照 metrics 的 direction 取当日基准收益符号，structure 为旧 state 的结构释义。pressure 在跌幅至少 3% 或上涨占比不足一成时为显著承压，跌幅至少 2%、上涨占比不足三成或二十日日波动高于 2% 时为承压。rotation 描述风格，liquidity 以换手中位数相对过去二十日中位数的 0.7、1.3 倍划分。data_quality 标记数据缺口。均为描述性规则，未经预测能力验证。
 
@@ -128,7 +148,7 @@ market = open_product(root, universe="broad", kind="market").latest()
 
 ## 首次接入时的观察报告
 
-当且仅当两池都因行业或估值历史覆盖不足无法出完整模型、各自最近 20 日的基准和分组检查通过，日、周、月任务才可单独完成观察报告。预演状态为 `preview_observation_only`，不会写 Drive。正式状态为 `verified_observation_only`，表示私有观察文件已写入、按内容回读通过。该状态会提示警告，既不推送市场或风险指针，也不计入 20 日完整运行验收。行业和估值历史都达到门槛后自动走完整计算。其他数据异常仍然失败，`failed_*` 只指示代码阶段及行号。
+当且仅当两池都因行业或估值历史覆盖不足无法出完整模型、各自最近 20 日的基准和分组检查通过，日、周、月任务才可单独完成观察报告。预演状态为 `preview_observation_only`，不会写 Drive。正式状态为 `verified_observation_only`，表示私有观察文件已写入、按内容回读通过。该状态会将正式交付标为失败并告警。保留观察文件，不推进市场或风险指针，不计入 20 日完整运行验收。行业和估值历史都达到门槛后自动走完整计算。其他数据异常仍然失败，`failed_*` 只指示代码阶段及行号。
 
 从 Drive 私有输出目录进入 `reports/daily/YYYY/MM/DD/daily-YYYY-MM-DD-<run>-<attempt>/market.md` 查看。JSON 中 `status=partial`，两池分别提供上涨占比、有效证券数、原始高减低分组差和单列的低减高 Beta 日均差。它们未经行业或其他风格控制，不能替代风险矩阵。对应回执位于 `operations/<id>.json`。请以报告交易日期判断新鲜度。读取远端输入时仅批量下载固定快照指定的分区对象，仍逐文件验证提交标记、版本和摘要。
 

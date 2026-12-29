@@ -231,7 +231,10 @@ def test_public_bulletin_never_uses_drive(tmp_path, monkeypatch, capsys):
     import tools.brief as bulletin
 
     now = datetime.now(bulletin.TZ)
-    axis = {now.date() - timedelta(days=i): 100 + i for i in range(80)}
+    close = now.date() if now.hour >= 16 else now.date() - timedelta(days=1)
+    while close.weekday() >= 5:
+        close -= timedelta(days=1)
+    axis = {close - timedelta(days=i): 100 + i for i in range(80)}
     monkeypatch.setattr(bulletin, "fetch", lambda code: axis)
     monkeypatch.setenv("RCLONE_CONFIG", str(tmp_path / "private.conf"))
     (tmp_path / "private.conf").write_text("private-marker")
@@ -251,6 +254,9 @@ def test_drive_job_never_creates_public_files(tmp_path, monkeypatch, shared, cap
     from market_risk import release
 
     class LocalLake:
+        def confirm(self, day, now):
+            assert day == "2024-06-28"
+
         def __init__(self, root, cache):
             self.store = Store(root, cache)
             self.id = "private-snapshot"
@@ -292,6 +298,15 @@ def test_drive_job_never_creates_public_files(tmp_path, monkeypatch, shared, cap
     assert "private-snapshot" not in capsys.readouterr().out
     c = open_client(tmp_path / "drive")
     assert len(c.records) == 1 and c.market.latest()["source_snapshot"] == "private-snapshot"
+    # A damaged current file must be replaced by a newly generated release, never patched.
+    old = c.store.path(c.record["path"]).parent / "csi1000/risk_model.json"
+    old.write_text("broken")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    assert cloud.main() == "verified_current"
+    new = open_client("drive", universe="csi1000")
+    assert len(new.records) == 2 and new.risk.latest()
+    assert old.read_text() == "broken"
+    assert cloud.main() == "verified_existing"
 
 
 def test_index_rejects_corrupt_order_and_cross_release(tmp_path, shared):
@@ -355,3 +370,39 @@ def test_reconstructed_replay_archive(tmp_path, shared):
     import pandas as pd
 
     assert pd.read_parquet(folder / "replay" / "market_state.parquet").date.nunique() == 130
+
+
+def test_joint_views_are_pinned_and_fail_together(tmp_path, shared, monkeypatch):
+    from market_risk_client.consumers import joint_research_view
+
+    stage, store, item = packaged(tmp_path, shared)
+    publish(store, stage, item, *current(store))
+    read = Store.read
+    calls = []
+
+    def once(self, key, *args, **kwargs):
+        if key == "CURRENT.json":
+            calls.append(key)
+        return read(self, key, *args, **kwargs)
+
+    monkeypatch.setattr(Store, "read", once)
+    views = joint_research_view("factor-portfolio-engine", root=store.root, expected_day=item["day"])
+    assert calls == ["CURRENT.json"]
+    assert {v["release_id"] for v in views.values()} == {item["id"]}
+    assert {v["data"]["risk"]["extensions"]["universe"] for v in views.values()} == {"broad", "csi1000"}
+    with pytest.raises(ValueError, match="session"):
+        joint_research_view("qsearch", root=store.root, expected_day="2027-01-04")
+    (store.path(item["path"]).parent / "market_snapshot.json").write_text("bad")
+    with pytest.raises(ValueError, match="digest"):
+        joint_research_view("factor-portfolio-engine", root=store.root, expected_day=item["day"])
+
+
+def test_receipt_changed_while_uploading(tmp_path, shared):
+    stage, store, item = packaged(tmp_path, shared)
+
+    def reject():
+        raise ValueError("receipt changed")
+
+    with pytest.raises(ValueError, match="receipt changed"):
+        publish(store, stage, item, *current(store), before_advance=reject)
+    assert current(store)[0] is None

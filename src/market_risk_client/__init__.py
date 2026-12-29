@@ -30,6 +30,10 @@ def safe(key):
     return key
 
 
+class CorruptObject(ValueError):
+    """An immutable object did not match its verified digest."""
+
+
 class Store:
     def __init__(self, root, cache=None):
         self.root = str(root).rstrip("/")
@@ -82,13 +86,18 @@ class Store:
             if not cached.exists():
                 with tempfile.TemporaryDirectory(dir=self.cache) as folder:
                     tmp = Path(folder) / "data"
-                    subprocess.run(["rclone", "copyto", p, str(tmp)], check=True)
+                    try:
+                        subprocess.run(["rclone", "copyto", p, str(tmp)], check=True)
+                    except subprocess.CalledProcessError as exc:
+                        if exc.returncode in (3, 4):
+                            raise FileNotFoundError("missing remote object") from exc
+                        raise
                     if sha(tmp) != checksum:
-                        raise ValueError("download digest mismatch")
+                        raise CorruptObject("download digest mismatch")
                     os.replace(tmp, cached)
             p = cached
         if sha(p) != checksum:
-            raise ValueError("digest mismatch")
+            raise CorruptObject("digest mismatch")
         return p
 
 
@@ -140,7 +149,6 @@ class Client:
         self.store = Store(root, cache)
         if universe not in ("broad", "csi1000"):
             raise ValueError("unknown universe")
-        self.prefix = "" if universe == "broad" else "csi1000/"
         self.fixed = timestamp(as_of) if as_of else None
         now = datetime.now(timezone.utc)
         if self.fixed and self.fixed > now:
@@ -156,6 +164,10 @@ class Client:
         if not self.records or (release_id and self.records[-1]["id"] != release_id):
             raise LookupError("no visible release")
         self.record = self.records[-1]
+        self._bind(universe)
+
+    def _bind(self, universe):
+        self.prefix = "" if universe == "broad" else "csi1000/"
         for name in ("market", "risk", "styles", "industries", "research"):
             setattr(self, name, Dataset(self, name))
 
@@ -215,6 +227,24 @@ class Client:
 
 def open_client(root="gdrive:Shared_Quant_Market_Risk", **kwargs):
     return Client(root, **kwargs)
+
+
+def open_joint(
+    root="gdrive:Shared_Quant_Market_Risk", *, expected_day, as_of=None, release_id=None, cache=None
+):
+    """Resolve one index once and verify the four required datasets before returning either pool."""
+    from copy import copy
+
+    broad = open_client(root, as_of=as_of, release_id=release_id, cache=cache)
+    if broad.record["day"] != date.fromisoformat(expected_day).isoformat():
+        raise ValueError("wrong joint session")
+    small = copy(broad)
+    small._bind("csi1000")
+    clients = {"broad": broad, "csi1000": small}
+    for client in clients.values():
+        client.market.latest()
+        client.risk.latest()
+    return clients
 
 
 def product_root(root, universe, kind):

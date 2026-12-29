@@ -26,14 +26,14 @@ def targets(mode, closed, start, end, manual):
 
 
 def verify_current(store, expected):
-    from market_risk_client import open_client
+    from market_risk_client import open_joint
+    from .delivery import report_check
 
-    for universe in ("broad", "csi1000"):
-        client = open_client(store.root, universe=universe)
-        if any(client.record[k] != expected[k] for k in ("id", "day", "sha256", "revision", "source")):
-            raise ValueError("unexpected current release")
-        client.market.latest()
-        client.risk.latest()
+    clients = open_joint(store.root, expected_day=expected["day"], cache=store.cache)
+    record = clients["broad"].record
+    if any(record[k] != expected[k] for k in ("id", "day", "sha256", "revision", "source")):
+        raise ValueError("unexpected current release")
+    report_check(store, record)
 
 
 def main():
@@ -48,7 +48,8 @@ def main():
     Path("local").mkdir(exist_ok=True)
     from market_risk.release import run
     from market_risk_client import Store
-    from .fulla import Lake
+    from .fulla import Lake, PendingSource
+    from market_risk_client import CorruptObject
     from .publish import current, publish, bundle, transfer
 
     cache = Path("local/cache")
@@ -58,6 +59,13 @@ def main():
         raise ValueError("output must be separate from the source")
     closed, next_day = lake.calendar(now)
     days = targets(mode, closed, os.environ.get("START"), os.environ.get("END"), manual)
+    if days and mode != "backfill":
+        try:
+            lake.confirm(days[0], datetime.now(TZ))
+        except PendingSource:
+            if mode == "daily" and os.environ.get("EARLY") == "true" and not preview:
+                return "waiting_upstream"
+            raise
     revision = os.environ["GITHUB_SHA"]
     from market_risk.provenance import runtime, tree
     from .products import promote
@@ -67,6 +75,7 @@ def main():
         runtime=runtime(),
         tools=tree(Path(__file__).parent),
         snapshot=lake.id,
+        automatic=os.environ.get("GITHUB_EVENT_NAME") in ("schedule", "repository_dispatch"),
         manifest=getattr(lake, "doc", None),
         history=getattr(lake, "history", None),
     )
@@ -89,8 +98,13 @@ def main():
                 and latest.get("identity") == identity
                 and not preview
             ):
-                verify_current(store, latest)
-                return "verified_existing"
+                try:
+                    verify_current(store, latest)
+                except (CorruptObject, FileNotFoundError):
+                    # Rebuild under a new immutable run ID. Never edit the broken object.
+                    pass
+                else:
+                    return "verified_existing"
         with tempfile.TemporaryDirectory(dir="local") as temp:
             work = Path(temp)
             panels = lake.panels(closed[: closed.index(day) + 1], work)
@@ -138,6 +152,8 @@ def main():
                 if mode != "backfill"
                 else None
             )
+            if mode != "backfill":
+                lake.confirm(day, known)
             products = {}
             if mode == "daily" and not preview:
                 for key, source in runs.items():
@@ -233,7 +249,14 @@ def main():
             if preview:
                 continue
             if mode == "daily":
-                publish(store, stage, item, raw, index)
+                publish(
+                    store,
+                    stage,
+                    item,
+                    raw,
+                    index,
+                    before_advance=lambda: lake.confirm(day, datetime.now(TZ)),
+                )
                 verify_current(store, item)
             else:
                 transfer(store, stage)
@@ -270,6 +293,7 @@ def category(error):
             ("qdata_panel.py", "unique"): "duplicate_keys",
             ("fulla.py", "__init__"): "snapshot",
             ("fulla.py", "calendar"): "calendar",
+            ("fulla.py", "confirm"): "receipt",
             ("fulla.py", "read"): "partition",
             ("fulla.py", "panels"): "panel",
             ("publish.py", "transfer"): "transfer",

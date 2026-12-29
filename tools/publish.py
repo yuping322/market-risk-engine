@@ -313,7 +313,7 @@ def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, r
     )
 
 
-def publish(store, stage, record, raw, index):
+def publish(store, stage, record, raw, index, *, before_advance=None):
     manifest = stage / record["path"]
     if sha(manifest) != record["sha256"]:
         raise ValueError("changed manifest")
@@ -330,6 +330,8 @@ def publish(store, stage, record, raw, index):
         if sha(stage / name) != digest:
             raise ValueError("changed file")
     transfer(store, stage)
+    if before_advance is not None:
+        before_advance()
     now = datetime.now(timezone.utc)
     if not timestamp(meta["known_at"]) <= now < timestamp(meta["valid_until"]):
         raise ValueError("expired before publication")

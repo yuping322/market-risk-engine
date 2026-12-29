@@ -147,6 +147,9 @@ def test_single_pool_failure_does_not_block_other_stream(source, tmp_path, monke
     from market_risk import release
 
     class BrokenLake:
+        def confirm(self, day, now):
+            assert day == "2024-06-28"
+
         def __init__(self, root, cache):
             self.store = Store(root, cache)
             self.id = "snapshot"
