@@ -12,6 +12,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 from market_risk_client import Store, sha, timestamp
 from .qdata_panel import contract, normalize
+from .revisions import pin, load_history
 
 WARMUP = 252
 DISPLAY = 180
@@ -41,6 +42,7 @@ class Lake:
         if self.doc["snapshot_id"] != self.id or self.doc["status"] != "COMMITTED":
             raise ValueError("uncommitted source")
         self.created = timestamp(self.doc["created_at"])
+        self.history = pin(self.store)
         self.partitions = {}
         self.names = {p["dataset"] for p in self.doc["partitions"]}
 
@@ -229,6 +231,9 @@ class Lake:
             if [day for day in observed if day >= sessions[0]] != sessions:
                 raise ValueError("incomplete daily coverage")
         tables["index_daily"] = index[index.date >= sessions[0]]
+        history = getattr(self, "history", None)
+        if history and history["metadata"]["first"] <= end and history["metadata"]["through"] >= start:
+            tables.update(load_history(self.store, history, start, end))
         result = {}
         for key in ["broad", "csi1000"] if with_index else ["broad"]:
             try:
@@ -240,6 +245,8 @@ class Lake:
                 if sorted(q.date.drop_duplicates().dt.strftime("%Y-%m-%d")) != sessions[1:]:
                     raise ValueError("incomplete daily coverage")
                 quality = coverage(q, self.analysis_days)
+                if "history_range" in tables:
+                    quality.update(history_revision=history, **q.attrs["repaired"])
                 if with_index:
                     counts = q.cap.gt(0).groupby(q.date).sum().tail(self.analysis_days + 1)
                     quality["valuation_gaps"] = [str(day.date()) for day in counts.index[counts.lt(4000)]]

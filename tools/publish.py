@@ -66,6 +66,20 @@ def advance(store, raw, index, record):
             raise ValueError("pointer readback failed")
 
 
+def revision_info(quality):
+    revision = quality.get("history_revision")
+    if not revision:
+        return {}
+    return {
+        "historical_reconstruction": True,
+        "revision_id": revision["id"],
+        "revision_sha256": revision["manifest_sha256"],
+        "observed_at": revision["metadata"]["observed_at"],
+        "valuation_days": len(quality["reconstructed_valuation_days"]),
+        "industry_rows": quality["reconstructed_industry_rows"],
+    }
+
+
 def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, render_pdf=False):
     if set(runs) != {"broad", "csi1000"}:
         raise ValueError("both universes required")
@@ -120,6 +134,30 @@ def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, r
             for item in (obs, risk):
                 item.update(known_at=known.isoformat(), valid_until=deadline.isoformat())
             obs["clock"] = "computed_at"
+        info = revision_info(quality.get(key, {}))
+        if info:
+            if timestamp(info["observed_at"]) > known:
+                raise ValueError("future revision")
+            obs["history_revision"] = info
+            risk["extensions"]["history_revision"] = info
+            if mode == "backfill":
+                for item in (obs, risk):
+                    item.update(known_at=known.isoformat(), valid_until=known.isoformat())
+                obs["clock"] = "historical_revision_replay"
+                risk["extensions"]["replay_only"] = True
+            revision_meta = quality[key]["history_revision"]["metadata"]
+            docs.append(
+                f"历史重建（{key}）　补充估值 {info['valuation_days']} 日，行业 {info['industry_rows']} 条。实际获取于 {info['observed_at']}，不能视为当时已知。\n"
+            )
+            if "sessions" in revision_meta:
+                docs.append(
+                    f"修订覆盖 {revision_meta['first']} 至 {revision_meta['through']} 共 {revision_meta['sessions']} 日。"
+                    f"每日行业成员至少 {revision_meta['minimum_members']} 只，估值至少 {revision_meta['minimum_valuations']} 只，隔离 {revision_meta.get('quarantined_membership_rows', 0)} 条行业源记录。\n"
+                    f"面板 {quality[key]['raw_sessions']} 日，连续行业覆盖 {quality[key]['analysis_days']} 日，"
+                    f"估值缺口 {len(quality[key]['valuation_gaps'])} 日。风险估计 {risk['extensions']['sample_days']} 日，"
+                    f"{len(risk['symbols'])} 只证券，{len(risk['factor_names'])} 个因子，"
+                    f"末日权重覆盖 {obs['metrics']['coverage']:.2%}，实现收益权重 {obs['metrics']['realized_weight']:.2%}。\n"
+                )
         obs.update(universe=key, source_snapshot=snapshot)
         risk["extensions"].update(source_snapshot=snapshot, universe=key)
         for artifact in ("research_diagnostics.json", "risk_check.json"):
@@ -165,6 +203,10 @@ def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, r
         }
         for name, label in history.items():
             frame = table(name)
+            if mode == "backfill":
+                replay = dest / "replay" / (label + ".parquet")
+                replay.parent.mkdir(exist_ok=True)
+                frame.to_parquet(replay, index=False, compression="zstd")
             today = frame[frame.date == day]
             if today.empty:
                 raise ValueError("incomplete partition")
@@ -226,6 +268,7 @@ def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, r
         "id": release_id,
         "research_only": True,
         "universes": summary,
+        "history_revisions": {k: revision_info(v) for k, v in quality.items() if "history_revision" in v},
         "warnings": warnings,
         "mode": mode,
     }

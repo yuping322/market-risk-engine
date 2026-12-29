@@ -133,3 +133,103 @@ def test_nullable_valuation_turnover():
     q = normalize(t, "000300.SH", 100, source="fulla")
     assert q.turnover.eq(5).all()
     assert q.turnover_source.tolist().count("fulla") == 1
+
+
+def test_repaired_intervals_and_whole_days():
+    t = tables(8)
+    d = t["index_daily"].date
+    t["industry"]["fetch_date"] = d.iloc[6]
+    t["history_industry"] = pd.DataFrame(
+        dict(symbol="600000.SH", industry_l1=["OLD", "NEW"], in_date=[d[0], d[5]], out_date=[d[3], pd.NaT])
+    )
+    t["history_range"] = d[2], d[6]
+    t["history_valuation"] = t["stock_valuation"].iloc[2:7].assign(market_cap=2e8)
+    t["stock_valuation"].loc[0:3, "pub_date"] = pd.NaT
+    q = normalize(t, "000300.SH", 100, source="fulla")
+    assert q.industry.fillna("-").tolist() == ["-", "OLD", "OLD", "-", "NEW", "BANK", "BANK"]
+    assert q.weight.tolist() == [0, 1, 1, 1, 1, 1, 1]
+    assert q.cap.iloc[1] == 2e8 and q.cap.iloc[-1] == 1e8
+    assert q.attrs["repaired"]["reconstructed_industry_rows"] == 3
+    assert len(q.attrs["repaired"]["reconstructed_valuation_days"]) == 5
+    t["stock_valuation"] = pd.concat(
+        [
+            t["stock_valuation"],
+            pd.DataFrame(
+                dict(symbol=[f"{i:06}.SZ" for i in range(4000)], date=d[4], pub_date=d[4], market_cap=1e7)
+            ),
+        ]
+    )
+    assert normalize(t, "000300.SH", 100, source="fulla").cap.iloc[3] == 1e8
+
+
+def test_history_pin_fails_closed(tmp_path):
+    from market_risk_client import Store, sha
+    from tools.revisions import pin, load_history, SOURCES
+
+    store = Store(tmp_path)
+    assert pin(store) is None
+    sid = "snap_20250101000000_abcdef0123"
+    root = tmp_path / "history" / "releases" / sid
+    stamp = "2025-01-02T00:00:00+00:00"
+    day = "2025-01-01"
+    meta = dict(
+        schema="fulla-history/1",
+        membership="inclusive",
+        cap_unit="CNY",
+        turnover_unit="percentage_points",
+        first=day,
+        through=day,
+        sessions=1,
+        historical_reconstruction=True,
+        observed_at=stamp,
+        minimum_members=4000,
+        minimum_valuations=4000,
+        sha256={},
+    )
+    parts = []
+    for name, source in SOURCES.items():
+        tmp = tmp_path / "file"
+        frame = pd.DataFrame(dict(symbol=[f"{i:06}.SZ" for i in range(4000)]))
+        if name == "industry":
+            frame = frame.assign(industry_l1="TEST", in_date=pd.Timestamp(day), out_date=pd.NaT)
+        else:
+            frame = frame.assign(date=pd.Timestamp(day), pub_date=pd.Timestamp(day), market_cap=1e6)
+        frame.to_parquet(tmp, index=False)
+        checksum = sha(tmp)
+        version = "v_" + checksum[:24]
+        base = f"canonical/dataset={name}/partition=all/version={version}"
+        folder = root / base
+        folder.mkdir(parents=True)
+        tmp.rename(folder / "data.parquet")
+        (folder / "_COMMITTED").write_text(checksum)
+        part = dict(dataset=name, partition_value="all", version_id=version, path=base)
+        parts.append(part)
+        meta["sha256"][name] = checksum
+        (folder / "provenance.json").write_text(
+            json.dumps(
+                dict(
+                    part,
+                    source=source,
+                    source_ids=[source],
+                    checksum=checksum,
+                    observed_at=stamp,
+                    historical_reconstruction=True,
+                    contract_version="1.0.0",
+                )
+            )
+        )
+    file = root / "manifest.json"
+    file.write_text(
+        json.dumps(
+            dict(snapshot_id=sid, status="COMMITTED", partitions=parts, metadata=meta, created_at=stamp)
+        )
+    )
+    (tmp_path / "history" / "CURRENT.json").write_text(json.dumps(dict(id=sid, sha256=sha(file))))
+    revision = pin(store)
+    assert len(load_history(store, revision, day, day)["history_industry"]) == 4000
+    (folder / "data.parquet").write_bytes(b"wrong")
+    with pytest.raises(ValueError, match="digest"):
+        load_history(store, revision, day, day)
+    file.write_text("{}")
+    with pytest.raises(ValueError, match="digest"):
+        pin(store)

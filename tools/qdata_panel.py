@@ -70,7 +70,7 @@ def normalize(tables, index_code, weight_divisor, *, source=None):
     def dates(key):
         x = tables[key].copy()
         verify_units(x, units["inputs"])
-        for col in ["date", "fetch_date", "pub_date", "report_date"]:
+        for col in ["date", "fetch_date", "pub_date", "report_date", "in_date", "out_date"]:
             if col in x:
                 values = x[col]
                 if pd.api.types.is_numeric_dtype(values):
@@ -111,9 +111,17 @@ def normalize(tables, index_code, weight_divisor, *, source=None):
         )
         * 100
     )
-    v = dates("stock_valuation").rename(
-        columns={"market_cap": "cap", "pb_ratio": "pb", "dv_ttm": "dividend"}
-    )
+    v = dates("stock_valuation")
+    if "history_range" in tables:
+        if source != "fulla":
+            raise ValueError("FullA revisions require FullA units")
+        revision = dates("history_valuation")
+        eligible = v.loc[(v.pub_date <= v.date) & (v.market_cap > 0)]
+        counts = eligible.groupby("date").symbol.nunique()
+        repair = revision.loc[~revision.date.isin(counts.index[counts >= 4000])]
+        repaired_days = sorted(repair.date.dt.strftime("%Y-%m-%d").unique())
+        v = pd.concat([v.loc[~v.date.isin(repair.date)], repair], ignore_index=True)
+    v = v.rename(columns={"market_cap": "cap", "pb_ratio": "pb", "dv_ttm": "dividend"})
     v = v.loc[v.pub_date.notna() & (v.pub_date <= v.date)]
     if v.empty:
         raise ValueError("no dated valuations")
@@ -158,6 +166,20 @@ def normalize(tables, index_code, weight_divisor, *, source=None):
         by="symbol",
         direction="backward",
     )
+    if "history_range" in tables:
+        spans = dates("history_industry").sort_values("in_date")
+        matches = pd.merge_asof(
+            q[key], spans, left_on="date", right_on="in_date", by="symbol", direction="backward"
+        )
+        valid = (
+            q.industry.isna()
+            & q.date.between(*tables["history_range"])
+            & matches.in_date.notna()
+            & (matches.out_date.isna() | q.date.le(matches.out_date))
+        )
+        q.loc[valid, "industry"] = matches.loc[valid, "industry_l1"]
+        repaired_rows = int(valid.sum())
+        del matches
     fin = (
         dates("fina_indicator")
         .dropna(subset=["pub_date", "report_date"])
@@ -189,7 +211,9 @@ def normalize(tables, index_code, weight_divisor, *, source=None):
     if q.empty or q.market.isna().any():
         raise ValueError("missing benchmark day")
     q["weight"] = q.cap.where((q.cap > 0) & q.r.notna(), 0.0)
-    q["weight"] = q.weight / q.groupby("date").weight.transform("sum")
+    total = q.groupby("date").weight.transform("sum")
+    # Price-only warmup dates have no eligible names. Never synthesize equal weights.
+    q["weight"] = q.weight / total.where(total > 0, 1.0)
     if "index_weight" in tables:
         w = dates("index_weight")
         w = w[w.index_code == tables["universe"]]
@@ -217,6 +241,10 @@ def normalize(tables, index_code, weight_divisor, *, source=None):
             by="symbol",
             allow_exact_matches=False,
             tolerance=timedelta(days=90),
+        )
+    if "history_range" in tables:
+        q.attrs["repaired"] = dict(
+            reconstructed_industry_rows=repaired_rows, reconstructed_valuation_days=repaired_days
         )
     return q.sort_values(key).reset_index(drop=True)
 

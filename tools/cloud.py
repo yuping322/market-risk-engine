@@ -68,6 +68,7 @@ def main():
         tools=tree(Path(__file__).parent),
         snapshot=lake.id,
         manifest=getattr(lake, "doc", None),
+        history=getattr(lake, "history", None),
     )
     observed_only = False
     for day in days:
@@ -97,6 +98,7 @@ def main():
             runs = {}
             failures = dict(getattr(lake, "pool_errors", {}))
             limited_panels = {}
+            last_cause = None
             for key, (panel, _) in panels.items():
                 valuation_gap = getattr(lake, "panel_quality", {}).get(key, {}).get("valuation_gaps")
                 if valuation_gap or getattr(lake, "short_industry_by_pool", {}).get(
@@ -122,8 +124,14 @@ def main():
                     runs[key] = work / key
                     if result["status"] != "ok":
                         failures[key] = "partial"
+                        for issue in result.get("issues", []):
+                            for stage in ("fit", "candidate", "risk", "report"):
+                                if stage in issue:
+                                    failures[key] = "partial_" + stage
+                                    break
                 except (OSError, KeyError, ValueError, ArithmeticError, RuntimeError) as exc:
                     failures[key] = type(exc).__name__
+                    last_cause = exc
             known = datetime.now(TZ)
             deadline = (
                 datetime.fromisoformat(next_day + "T15:00:00").replace(tzinfo=TZ)
@@ -200,11 +208,23 @@ def main():
                             research_only=True,
                         ),
                     )
+                    if not observation_ok:
+                        lines = [f"# {day} 数据检查", ""]
+                        for pool, quality in getattr(lake, "panel_quality", {}).items():
+                            rows = list(quality["coverage_by_session"].values())[-181:]
+                            lines.append(f"## {pool}")
+                            lines.append(
+                                f"估值缺口 {len(quality['valuation_gaps'])} 日。连续行业覆盖 {quality['analysis_days']} 日。"
+                            )
+                            for field in ("industry", "valuation", "financial", "turnover", "benchmark"):
+                                lines.append(f"- {field} 最低权重 {min(r[field] for r in rows):.2%}")
+                            lines.append(f"- {str(failures.get(pool, 'ok'))[:120]}")
+                        save(path.with_suffix(".md"), "\n".join(lines))
                     transfer(store, folder)
                 if observation_ok:
                     observed_only = True
                     continue
-                raise ValueError("incomplete research release, joint CURRENT unchanged")
+                raise ValueError("incomplete research release, joint CURRENT unchanged") from last_cause
             stage = work / "out"
             item, _, _ = bundle(
                 runs, stage, mode, lake.id, known, deadline, ident, revision, render_pdf=True
@@ -237,6 +257,14 @@ def category(error):
     for frame in reversed(frames):
         key = (Path(frame.filename).name, frame.name)
         name = {
+            ("revisions.py", "pin"): "revision",
+            ("revisions.py", "load_history"): "revision_data",
+            ("products.py", "gate"): "gate",
+            ("model.py", "features"): "features",
+            ("model.py", "snapshot"): "model",
+            ("release.py", "run"): "research",
+            ("research.py", "estimate"): "estimate",
+            ("checks.py", "validate_risk"): "risk",
             ("coverage.py", "limited"): "observation",
             ("qdata_panel.py", "normalize"): "normalization",
             ("qdata_panel.py", "unique"): "duplicate_keys",

@@ -326,3 +326,32 @@ def test_incomplete_pool_cannot_publish(tmp_path, shared):
             "single",
             "rev",
         )
+
+
+def test_reconstructed_replay_archive(tmp_path, shared):
+    runs = {}
+    for key in ("broad", "csi1000"):
+        runs[key] = tmp_path / key
+        shutil.copytree(shared, runs[key])
+        from market_risk.release import verify
+
+        receipt = dict(
+            sha256=verify(runs[key])["inputs"]["panel"],
+            snapshot="test",
+            history_revision=dict(
+                id="test", manifest_sha256="a" * 64, metadata={"observed_at": "2025-01-01T00:00:00+00:00"}
+            ),
+            reconstructed_industry_rows=22,
+            reconstructed_valuation_days=["2024-12-30"],
+        )
+        (tmp_path / (key + ".source.json")).write_text(json.dumps(receipt))
+    now = datetime.now(timezone.utc)
+    stage = tmp_path / "stage"
+    item, md, data = bundle(runs, stage, "backfill", "test", now, None, "test-2", "abc")
+    folder = (stage / item["path"]).parent
+    risk = json.loads((folder / "risk_model.json").read_text())
+    assert risk["extensions"]["replay_only"] and risk["known_at"] == risk["valid_until"] == now.isoformat()
+    assert data["status"] == "replay" and "历史重建" in md
+    import pandas as pd
+
+    assert pd.read_parquet(folder / "replay" / "market_state.parquet").date.nunique() == 130

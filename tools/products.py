@@ -7,7 +7,7 @@ import tempfile
 from market_risk.checks import validate_risk
 from market_risk.release import dump, verify
 from market_risk_client import Store, product_root, sha, timestamp, open_product
-from .publish import current, publish
+from .publish import current, publish, revision_info
 
 
 def gate(obs, risk=None):
@@ -51,6 +51,16 @@ def promote(store, key, kind, run, snapshot, known, deadline, ident, revision, i
     if kind == "market":
         data["clock"] = "computed_at"
     data.get("extensions", data).update(source_snapshot=snapshot, universe=key)
+    receipt = run.parent / (key + ".source.json")
+    if receipt.exists():
+        quality = json.loads(receipt.read_bytes())
+        if quality.get("snapshot") != snapshot or quality.get("sha256") != m["inputs"]["panel"]:
+            raise ValueError("receipt mismatch")
+        info = revision_info(quality)
+        if info:
+            if timestamp(info["observed_at"]) > known:
+                raise ValueError("future revision")
+            data.get("extensions", data)["history_revision"] = info
     prefix = "" if key == "broad" else "csi1000/"
     with tempfile.TemporaryDirectory() as directory:
         stage = Path(directory)
