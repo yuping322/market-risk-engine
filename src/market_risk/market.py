@@ -215,7 +215,21 @@ def history(df):
                 "realized": fwd.iloc[j],
             }
         )
+    windows = {}
+    for n in (5, 10, 20):
+        future = np.expm1(np.log1p(df.benchmark).rolling(n).sum().shift(-n))
+        indices = []
+        for j in np.flatnonzero(valid & state.ne(state.shift()) & future.notna()):
+            if not indices or j >= indices[-1] + n:
+                indices.append(j)
+        observed = future.iloc[indices]
+        windows[str(n)] = (
+            observed.groupby(state.iloc[indices])
+            .agg(["count", "mean", "median", "min", "max"])
+            .to_dict("index")
+        )
     return {
+        "forward_windows": windows,
         "walk_forward": holdout,
         "state": state.iloc[-1],
         "duration": int(df.duration.iloc[-1]),

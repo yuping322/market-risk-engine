@@ -77,8 +77,19 @@ def compare(old, new):
 
 
 def run(
-    panel, out, asof, days=180, positions=None, theme=None, scenarios=None, capital=1e7, market_only=False
+    panel,
+    out,
+    asof,
+    days=180,
+    positions=None,
+    theme=None,
+    scenarios=None,
+    capital=1e7,
+    market_only=False,
+    shared=False,
 ):
+    if shared and (market_only or positions or theme or scenarios):
+        raise ValueError("shared runs exclude private inputs")
     out = Path(out)
     if out.exists():
         raise FileExistsError(out)
@@ -94,6 +105,7 @@ def run(
         "asof": asof,
         "capital": capital,
         "market_only": market_only,
+        "shared": shared,
         "engine": __version__,
         "inputs": inputs,
         "source": {p.name: digest(p) for p in sorted(Path(__file__).parent.glob("*.py"))},
@@ -201,6 +213,7 @@ def run(
                 errors.append({"theme": str(e)})
         if study.risk and not market_only:
             dump(tmp / "risk_model.json", export_risk(s, *study.risk, head))
+        if study.risk and not market_only and not shared:
             try:
                 accounts = (
                     pd.read_csv(positions, dtype={"book": str, "symbol": str}, parse_dates=["date"])
@@ -216,7 +229,7 @@ def run(
                 csv("securities", sec)
             except (KeyError, ValueError, TypeError) as e:
                 errors.append({"portfolio": str(e)})
-        elif not market_only:
+        elif not market_only and not study.risk:
             errors.append({"risk": "no current valid risk snapshot"})
         try:
             html = render(study, style, state, books, head, score, topics, errors)
