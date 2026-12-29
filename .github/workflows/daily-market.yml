@@ -1,0 +1,25 @@
+name: Daily market
+on:
+  schedule:
+    - cron: '47 13,15 * * 1-5'
+    - cron: '17 23 * * 1-5'
+    - cron: '7 1 * * 2-6'
+  repository_dispatch:
+    types: [qdata-published]
+  workflow_dispatch:
+    inputs:
+      preview:
+        description: 'Validate without publishing'
+        type: boolean
+        default: false
+permissions:
+  contents: write
+  issues: write
+jobs:
+  research:
+    uses: ./.github/workflows/publish.yml
+    with:
+      mode: daily
+      preview: ${{ inputs.preview || false }}
+    secrets:
+      RCLONE_CONF: ${{ secrets.RCLONE_CONF }}

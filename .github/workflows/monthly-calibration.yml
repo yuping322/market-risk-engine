@@ -1,0 +1,21 @@
+name: Monthly calibration
+on:
+  schedule:
+    - cron: '37 15 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      preview:
+        description: 'Validate without publishing'
+        type: boolean
+        default: false
+permissions:
+  contents: write
+  issues: write
+jobs:
+  research:
+    uses: ./.github/workflows/publish.yml
+    with:
+      mode: monthly
+      preview: ${{ inputs.preview || false }}
+    secrets:
+      RCLONE_CONF: ${{ secrets.RCLONE_CONF }}

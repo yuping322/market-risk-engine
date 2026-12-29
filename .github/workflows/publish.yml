@@ -1,0 +1,120 @@
+name: Run market research
+on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: true
+      start:
+        type: string
+      end:
+        type: string
+      preview:
+        type: boolean
+        default: false
+    secrets:
+      RCLONE_CONF:
+        required: false
+permissions:
+  contents: write
+  issues: write
+concurrency:
+  group: market-risk-single-writer
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      MODE: ${{ inputs.mode }}
+      START: ${{ inputs.start }}
+      END: ${{ inputs.end }}
+      PREVIEW: ${{ inputs.preview }}
+      LAKE: ${{ vars.GDRIVE_LAKE_PATH || 'gdrive:Shared_Quant_Market_Data_FullA' }}
+      OUTPUT: ${{ vars.GDRIVE_RISK_PATH || 'gdrive:Shared_Quant_Market_Risk' }}
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      RCLONE_TPSLIMIT: '6'
+      RCLONE_CONFIG: ${{ runner.temp }}/rclone.conf
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: reports
+          path: reports
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Select source
+        id: source
+        env:
+          CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$CONF" ]]; then
+            umask 077
+            printf '%s\n' "$CONF" > "$RCLONE_CONFIG"
+            echo full=true >> "$GITHUB_OUTPUT"
+          elif [[ "$MODE" == backfill ]]; then
+            echo "::error::Backfill requires RCLONE_CONF"
+            exit 1
+          else
+            echo "::notice::Index-only report until RCLONE_CONF is configured"
+          fi
+      - name: Install FullA dependencies
+        if: steps.source.outputs.full == 'true'
+        run: |
+          sudo apt-get -o Acquire::Retries=4 update -qq
+          sudo apt-get -o Acquire::Retries=4 install -y -qq rclone fonts-noto-cjk
+          python -m pip install -q -e . -c tools/cloud-constraints.txt
+      - name: Validate and report
+        id: compute
+        run: |
+          set -euo pipefail
+          mkdir -p local/summary
+          python -m tools.cloud | tee local/summary/run.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain last good release on error
+        if: failure() && inputs.mode == 'daily' && !inputs.preview
+        run: |
+          python -c "import json,os,datetime; from tools.brief import save; save('reports/latest/status.json', dict(status='failed', checked_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),run=os.environ['GITHUB_RUN_ID'],research_only=True))"
+      - name: Publish report branch
+        if: always() && !cancelled() && !inputs.preview && inputs.mode != 'backfill'
+        working-directory: reports
+        run: |
+          set -euo pipefail
+          git config user.name github-actions[bot]
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add README.md daily latest weekly monthly
+          if ! git diff --cached --quiet; then
+            git commit -m "Market research $MODE · $GITHUB_RUN_ID"
+            git push origin HEAD:reports
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always() && !cancelled()
+        with:
+          name: market-${{ inputs.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: local/summary/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Track incident
+        if: always() && !cancelled() && !inputs.preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          title="[market-risk] $MODE failed"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          issue=$(gh issue list --state open --json number,title,author --jq ".[] | select(.title==\"$title\" and .author.login==\"app/github-actions\") | .number" | head -1)
+          if [[ "$RESULT" == failure ]]; then
+            if [[ -z "$issue" ]]; then gh issue create -t "$title" -b "$url"
+            else gh issue comment "$issue" -b "$url"; fi
+          elif [[ -n "$issue" && -s local/summary/run.md ]]; then
+            gh issue close "$issue" -c "Recovered $url"
+          fi
+      - name: Remove ephemeral credentials
+        if: always()
+        run: if [[ -f "$RCLONE_CONFIG" ]]; then unlink "$RCLONE_CONFIG"; fi

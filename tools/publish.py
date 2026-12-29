@@ -1,0 +1,260 @@
+"""Immutable Drive releases. Only the last step may change CURRENT."""
+
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import pandas as pd
+from market_risk.release import verify, dump
+from market_risk_client import sha, timestamp
+from .brief import save, post
+from .bulletin import alerts, report
+
+
+def current(store):
+    raw = store.read("CURRENT.json", missing=True)
+    index = json.loads(raw) if raw is not None else {"schema": "mre-index/1", "releases": []}
+    if index["schema"] != "mre-index/1" or (
+        raw is not None and (not index["releases"] or index["current"] != index["releases"][-1]["id"])
+    ):
+        raise ValueError("bad publication index")
+    return raw, index
+
+
+def transfer(store, stage):
+    if store.remote:
+        subprocess.run(
+            ["rclone", "copy", str(stage), store.root, "--immutable", "--checksum", "--transfers", "6"],
+            check=True,
+        )
+        subprocess.run(["rclone", "check", str(stage), store.root, "--download", "--one-way"], check=True)
+    else:
+        for p in stage.rglob("*"):
+            if not p.is_file():
+                continue
+            dest = store.path(p.relative_to(stage).as_posix())
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if not dest.exists():
+                with dest.open("xb") as out, p.open("rb") as src:
+                    shutil.copyfileobj(src, out)
+            if sha(p) != sha(dest):
+                raise ValueError("immutable object mismatch")
+
+
+def advance(store, raw, index, record):
+    if index["releases"]:
+        old = index["releases"][-1]
+        if old["day"] > record["day"] or timestamp(old["published_at"]) >= timestamp(
+            record["published_at"]
+        ):
+            raise ValueError("rollback rejected")
+    if store.read("CURRENT.json", missing=True) != raw:
+        raise ValueError("concurrent writer")
+    index = {**index, "current": record["id"], "releases": [*index["releases"], record]}
+    dest = store.path("CURRENT.json")
+    with tempfile.TemporaryDirectory(dir=None if store.remote else dest.parent) as d:
+        p = Path(d) / "CURRENT.json"
+        dump(p, index)
+        payload = p.read_bytes()
+        if store.remote:
+            subprocess.run(["rclone", "copyto", str(p), dest, "--ignore-times"], check=True)
+        else:
+            os.replace(p, dest)
+        if store.read("CURRENT.json") != payload:
+            raise ValueError("pointer readback failed")
+
+
+def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, render_pdf=False):
+    if stage.exists():
+        raise FileExistsError(stage)
+    day = None
+    docs = []
+    summary = {}
+    ids = {}
+    input_hashes = {}
+    for key, source in runs.items():
+        m = verify(source)
+        if (
+            not m.get("shared")
+            or m["status"] != "ok"
+            or set(m["inputs"]) != {"panel"}
+            or key not in ("broad", "csi1000")
+            or "risk_model.json" not in m["files"]
+        ):
+            raise ValueError("unverified or personal run")
+        if day and day != m["asof"]:
+            raise ValueError("misaligned runs")
+        day = m["asof"]
+        dated = day.replace("-", "/")
+        prefix = "" if key == "broad" else "csi1000/"
+        ids[prefix or "broad"] = m["run_id"]
+        input_hashes[key] = m["inputs"]["panel"]
+        folder = stage / "releases" / dated / release_id
+        dest = folder / prefix
+        dest.mkdir(parents=True, exist_ok=True)
+        obs = json.loads((source / "market_snapshot.json").read_bytes())
+        risk = json.loads((source / "risk_model.json").read_bytes())
+        metrics = obs["metrics"]
+        if (
+            metrics["coverage"] < 0.9
+            or metrics["realized_weight"] < 0.95
+            or len(obs["indicators"]) != 6
+            or risk["extensions"]["sample_days"] < 60
+            or metrics["state"] == "预热"
+        ):
+            raise ValueError("quality gate")
+        if mode != "backfill":
+            if timestamp(m["as_of"]) > known or deadline <= known:
+                raise ValueError("invalid publication window")
+            for item in (obs, risk):
+                item.update(known_at=known.isoformat(), valid_until=deadline.isoformat())
+            obs["clock"] = "computed_at"
+        obs.update(universe=key, source_snapshot=snapshot)
+        risk["extensions"].update(source_snapshot=snapshot, universe=key)
+        dump(dest / "market_snapshot.json", obs)
+        dump(dest / "risk_model.json", risk)
+        dump(dest / "regime.json", obs["regime"])
+        dump(dest / "risk_alerts.json", alerts(obs))
+        dump(
+            dest / "quality.json",
+            {"coverage": obs["coverage"], "calibration": obs["calibration"], "issues": m["issues"]},
+        )
+
+        def table(name):
+            return pd.read_csv(source / (name + ".csv"))
+
+        table("exposures").to_parquet(dest / "exposures.parquet", index=False)
+        table("styles").to_parquet(dest / "style_returns.parquet", index=False)
+        history = {
+            "market": "market_state",
+            "factor_returns": "factor_returns",
+            "industry": "industry",
+            "residuals": "specific_returns",
+        }
+        for name, label in history.items():
+            frame = table(name)
+            today = frame[frame.date == day]
+            if today.empty:
+                raise ValueError("incomplete partition")
+            if name == "industry":
+                today.to_parquet(dest / "industry_rotation.parquet", index=False)
+            path = stage / "history" / label / key / dated / (release_id + ".parquet")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            today.to_parquet(path, index=False)
+        for name in (
+            "model_validation",
+            "forecast_pairs",
+            "style_evidence",
+            "calibration",
+            "weekly",
+            "daily_quality",
+        ):
+            path = stage / "calibration" / dated / release_id / key / (name + ".parquet")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            table(name).to_parquet(path, index=False)
+        docs.append(report(obs, source, mode))
+        summary[key] = {
+            k: obs[k] for k in ("metrics", "indicators", "style", "calibration", "run_id", "valid_until")
+        }
+        html = stage / "reports" / mode / dated / release_id / (key + ".html")
+        html.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / "report.html", html)
+        if render_pdf:
+            subprocess.run(
+                [
+                    "google-chrome",
+                    "--headless",
+                    "--disable-gpu",
+                    "--no-pdf-header-footer",
+                    "--print-to-pdf=" + str(html.with_suffix(".pdf").resolve()),
+                    html.resolve().as_uri(),
+                ],
+                check=True,
+                timeout=90,
+            )
+            if not html.with_suffix(".pdf").read_bytes().startswith(b"%PDF"):
+                raise ValueError("PDF rendering failed")
+    if not runs or "broad" not in runs:
+        raise ValueError("missing primary universe")
+    md = f"# 市场研究　{day}\n\n快照 `{snapshot}`　版本 `{release_id}`　研究用途\n\n" + "\n".join(docs)
+    save(html.parent / "market.md", md)
+    data = {
+        "schema": "market-summary/1",
+        "day": day,
+        "source": snapshot,
+        "checked_at": known.isoformat(),
+        "status": "verified" if mode != "backfill" else "replay",
+        "id": release_id,
+        "research_only": True,
+        "universes": summary,
+    }
+    dump(html.parent / "market.json", data)
+    ops = stage / "operations" / (release_id + ".json")
+    ops.parent.mkdir(exist_ok=True)
+    dump(ops, {k: v for k, v in data.items() if k != "universes"})
+    meta = {
+        "schema": "mre-release/1",
+        "id": release_id,
+        "day": day,
+        "source": snapshot,
+        "known_at": known.isoformat(),
+        "valid_until": deadline.isoformat() if deadline else None,
+        "status": data["status"],
+        "research_only": True,
+        "runs": ids,
+        "inputs": input_hashes,
+        "revision": revision,
+        "mode": mode,
+        "files": {p.relative_to(stage).as_posix(): sha(p) for p in stage.rglob("*") if p.is_file()},
+    }
+    manifest = folder / "manifest.json"
+    dump(manifest, meta)
+    return (
+        {
+            "id": release_id,
+            "path": manifest.relative_to(stage).as_posix(),
+            "day": day,
+            "source": snapshot,
+            "revision": revision,
+            "sha256": sha(manifest),
+        },
+        md,
+        data,
+    )
+
+
+def publish(store, stage, record, raw, index):
+    manifest = stage / record["path"]
+    if sha(manifest) != record["sha256"]:
+        raise ValueError("changed manifest")
+    meta = json.loads(manifest.read_bytes())
+    if meta["status"] != "verified" or meta["mode"] != "daily":
+        raise ValueError("only daily runs can advance CURRENT")
+    if set(meta["files"]) != {
+        p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file() and p != manifest
+    }:
+        raise ValueError("extra or missing files")
+    for name, digest in meta["files"].items():
+        if sha(stage / name) != digest:
+            raise ValueError("changed file")
+    transfer(store, stage)
+    now = datetime.now(timezone.utc)
+    if not timestamp(meta["known_at"]) <= now < timestamp(meta["valid_until"]):
+        raise ValueError("expired before publication")
+    advance(store, raw, index, {**record, "published_at": now.isoformat()})
+
+
+def repair(store, item, root):
+    meta = json.loads(store.fetch(item["path"], item["sha256"]).read_bytes())
+    base = "reports/daily/" + item["day"].replace("-", "/") + "/" + item["id"] + "/market."
+
+    def read(suffix):
+        name = base + suffix
+        return store.fetch(name, meta["files"][name]).read_text()
+
+    md = read("md")
+    post(root, md, json.loads(read("json")))
+    print(md)

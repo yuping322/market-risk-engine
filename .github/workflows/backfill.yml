@@ -1,0 +1,29 @@
+name: Historical replay
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: 'First trading date YYYY-MM-DD'
+        type: string
+        required: true
+      end:
+        description: 'Last trading date YYYY-MM-DD'
+        type: string
+        required: true
+      preview:
+        description: 'Validate without publishing'
+        type: boolean
+        default: false
+permissions:
+  contents: write
+  issues: write
+jobs:
+  research:
+    uses: ./.github/workflows/publish.yml
+    with:
+      mode: backfill
+      start: ${{ inputs.start }}
+      end: ${{ inputs.end }}
+      preview: ${{ inputs.preview || false }}
+    secrets:
+      RCLONE_CONF: ${{ secrets.RCLONE_CONF }}

@@ -32,7 +32,7 @@ def normalize(tables, index_code, weight_divisor):
         raise ValueError("no unadjusted observations")
     q["r"] = q.change_pct / 100
     q["amount"] = q.amount / 1000
-    q["turnover"] = q.turnover_rate * 100
+    q["turnover"] = q.get("turnover_rate", pd.Series(index=q.index, dtype=float)) * 100
     v = dates("stock_valuation").rename(
         columns={"market_cap": "cap", "pb_ratio": "pb", "dv_ttm": "dividend"}
     )
@@ -41,11 +41,23 @@ def normalize(tables, index_code, weight_divisor):
         raise ValueError("no dated valuations")
     v = unique(v, [*key, "pub_date"]).sort_values("pub_date").drop_duplicates(key, keep="last")
     q = q.merge(
-        v[[*key, "cap", "pb", "pe_ttm"] + (["dividend"] if "dividend" in v else [])],
+        v[[*key, "cap", "pb", "pe_ttm"] + [c for c in ("dividend", "turnover_ratio") if c in v]],
         on=key,
         how="left",
         validate="1:1",
     )
+    if "turnover_ratio" in q:
+        # FullA daily_basic appends the Tushare percentage field without rescaling it.
+        q["turnover"] = q.turnover.fillna(q.turnover_ratio)
+    for table, columns in [
+        ("money_flow", {"net_inflow": "net_mf_amount"}),
+        ("stk_limit_price", {"limit_up_price": "up_limit", "limit_down_price": "down_limit"}),
+    ]:
+        if table in tables:
+            extra = unique(dates(table)[key + list(columns)], key).rename(columns=columns)
+            if table == "money_flow":
+                extra["net_mf_amount"] /= 10000
+            q = q.merge(extra, on=key, how="left", validate="1:1")
     industry = dates("industry").rename(columns={"fetch_date": "date", "industry_l1": "industry"})
     q = pd.merge_asof(
         q.sort_values("date"),
@@ -66,7 +78,10 @@ def normalize(tables, index_code, weight_divisor):
     )
     q = pd.merge_asof(
         q,
-        fin[["symbol", "pub_date", "roe", "netprofit_yoy"]],
+        fin[
+            ["symbol", "pub_date", "roe", "netprofit_yoy"]
+            + [c for c in ("assets_turn", "debt_to_assets", "ocf_to_profit") if c in fin]
+        ],
         left_on="date",
         right_on="pub_date",
         by="symbol",

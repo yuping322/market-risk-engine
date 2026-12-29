@@ -1,0 +1,101 @@
+"""Entry point for scheduled, manual and upstream-triggered research."""
+
+from datetime import date, datetime
+from pathlib import Path
+import os
+import tempfile
+from .brief import TZ, brief, save, post
+
+
+def targets(mode, closed, start, end, manual):
+    if mode == "backfill":
+        date.fromisoformat(start)
+        date.fromisoformat(end)
+        if start not in closed or end not in closed or end < start:
+            raise ValueError("use completed trading days in ascending order")
+        days = [d for d in closed if start <= d <= end]
+        if len(days) > 20:
+            raise ValueError("split replay into <=20 sessions per run")
+        return days
+    if mode == "monthly" and not manual and closed[-1][:7] == closed[-2][:7]:
+        return []
+    return [closed[-1]]
+
+
+def main():
+    mode = os.environ["MODE"]
+    if mode not in ("daily", "weekly", "monthly", "backfill"):
+        raise ValueError("unknown action")
+    preview = os.environ.get("PREVIEW") == "true"
+    manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    now = datetime.now(TZ)
+    root = Path("reports")
+    if not Path(os.environ["RCLONE_CONFIG"]).is_file():
+        if mode == "backfill":
+            raise ValueError("Drive required")
+        if mode == "monthly" and not manual:
+            month = now.strftime("%Y-%m")
+            if (root / "monthly" / (month + ".md")).exists():
+                return
+        brief(root, mode)
+        return
+
+    from market_risk.release import run
+    from market_risk_client import Store
+    from .fulla import Lake
+    from .publish import current, publish, bundle, repair, transfer
+
+    cache = Path("local/cache")
+    lake = Lake(os.environ["LAKE"], cache)
+    store = Store(os.environ["OUTPUT"], cache)
+    if store.root == lake.store.root or store.root.startswith(lake.store.root + "/"):
+        raise ValueError("output must be separate from the source")
+    closed, next_day = lake.calendar(now)
+    days = targets(mode, closed, os.environ.get("START"), os.environ.get("END"), manual)
+    revision = os.environ["GITHUB_SHA"]
+    for day in days:
+        raw, index = current(store)
+        if mode == "daily" and index["releases"]:
+            latest = index["releases"][-1]
+            if latest["day"] > day:
+                raise ValueError("newer release exists")
+            if (
+                latest["day"] == day
+                and latest["source"] == lake.id
+                and latest["revision"] == revision
+                and not preview
+            ):
+                repair(store, latest, root)
+                return
+        with tempfile.TemporaryDirectory(dir="local") as temp:
+            work = Path(temp)
+            panels = lake.panels(closed[: closed.index(day) + 1], work)
+            runs = {}
+            for key, (panel, _) in panels.items():
+                runs[key] = work / key
+                run(panel, runs[key], day, shared=True)
+            known = datetime.now(TZ)
+            deadline = (
+                datetime.fromisoformat(next_day + "T15:00:00").replace(tzinfo=TZ)
+                if mode != "backfill"
+                else None
+            )
+            ident = f"{mode}-{day}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+            stage = work / "out"
+            item, md, data = bundle(
+                runs, stage, mode, lake.id, known, deadline, ident, revision, render_pdf=True
+            )
+            save(Path("local/summary") / (day + ".md"), md)
+            print(md)
+            if preview:
+                continue
+            if mode == "daily":
+                publish(store, stage, item, raw, index)
+            else:
+                transfer(store, stage)
+            if mode != "backfill":
+                post(root, md, data, mode)
+
+
+if __name__ == "__main__":
+    main()
