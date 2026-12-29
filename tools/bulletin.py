@@ -49,6 +49,12 @@ def report(o, root, mode):
         "|市场指标|当前值|近 20 日标准差|样本数|",
         "|---|---:|---:|---:|",
     ]
+    if "risk_alert" in m:
+        text[3:3] = [
+            f"风险观察 {m['risk_alert']}（{m['risk_change']}），数据质量 {m['quality_alert']}。上涨行业 {m['industry_up']}/{m['industry_n']}，剔除最强股后转负 {m['fragile_industries']} 个。",
+            f"剔除正贡献前十后收益 {pct(m['ex10_up'])}，跌幅至少 3% 的比例 {pct(m['down_tail'])}，站上 20 日均线 {pct(m['above_ma20'])}。",
+            f"日线估算封板率 {pct(m['seal_rate'])}，短线情绪候选 {m['sentiment']}，5 日资金强度 {pct(m['flow_intensity5'])}，最低匹配率 {pct(m['flow_min_coverage5'])}。",
+        ]
     for k, name in zip(
         ("trend_strength", "volatility", "breadth", "liquidity", "crowding", "correlation"),
         ("20 日趋势", "20 日日波动", "上涨占比", "换手中位数 (%)", "成交额前一成占比", "个股平均相关性"),

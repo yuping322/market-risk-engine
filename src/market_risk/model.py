@@ -42,7 +42,7 @@ class Slice:
     meta: dict
 
 
-def features(data):
+def features(data, extended=False):
     required = {
         "date",
         "symbol",
@@ -139,6 +139,17 @@ def features(data):
         / mat("amount").rolling(5, min_periods=4).sum().replace(0, np.nan),
         "high60": logr.rolling(60, min_periods=55).sum(),
     }
+    if extended:
+        levels = np.exp(nav)
+        for window in (20, 60, 120):
+            full = logr.rolling(window).count().eq(window)
+            if window != 60:
+                computed[f"new_high{window}"] = nav.eq(nav.rolling(window).max()).astype(float).where(full)
+                computed[f"new_low{window}"] = nav.eq(nav.rolling(window).min()).astype(float).where(full)
+            if window != 120:
+                computed[f"above_ma{window}"] = (
+                    levels.gt(levels.rolling(window).mean()).astype(float).where(full)
+                )
     for name, v in computed.items():
         x[name] = v.stack(future_stack=True).reindex(x.index)
     x["intraday"] = x.close / x.open.where(x.open > 0) - 1

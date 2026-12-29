@@ -32,7 +32,7 @@ def security_bridge(h, t, calendar):
     return frame
 
 
-def linked_periods(effects, nav, benchmark, start, end, *, active=False):
+def linked_periods(effects, nav, benchmark, start, end, *, active=False, absolute=False):
     daily = effects.div(nav.loc[effects.index], axis=0)
     if not active:
         daily["benchmark_offset"] = -benchmark
@@ -49,7 +49,13 @@ def linked_periods(effects, nav, benchmark, start, end, *, active=False):
             )
             for d in idx
         ]
-        return dict(first=str(idx[0].date()), last=str(idx[-1].date()), **carino(days))
+        summary = carino(days)
+        if absolute:
+            summary.pop("active")
+            summary.pop("benchmark")
+            summary["effects"].pop("benchmark_offset", None)
+            summary["basis"] = "absolute_net"
+        return dict(first=str(idx[0].date()), last=str(idx[-1].date()), **summary)
 
     result = {"interval": link(dates)}
     for period in ("M", "Q", "Y"):

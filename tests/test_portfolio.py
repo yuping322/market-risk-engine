@@ -116,6 +116,14 @@ def test_net_long_periods(tmp_path):
     assert result["interval"]["effects"]["slippage_cost"] < 0
     reconcile(tmp_path, tmp_path / "interval", start=str(dates[1].date()), end=str(dates[4].date()))
     assert json.loads((tmp_path / "interval/net_attribution.json").read_text())["interval"]["sessions"] == 4
+    stmt = tmp_path / "daily_portfolio_pnl.csv"
+    pd.read_csv(stmt).drop(columns="benchmark_return").to_csv(stmt, index=False)
+    result = reconcile(tmp_path, tmp_path / "absolute", panel=panel)
+    assert result["benchmark"] == "unavailable" and result["net_factors"] == "blocked"
+    absolute = json.loads((tmp_path / "absolute/net_attribution.json").read_text())["interval"]
+    assert "active" not in absolute and "benchmark" not in absolute
+    assert sum(absolute["effects"].values()) == pytest.approx(nav[-1] / 100 - 1)
+    assert pd.read_csv(tmp_path / "absolute/bridge.csv").benchmark_return.isna().all()
     save("holdings", security_code="X", shares=10, market_value=5 * price, close_price=price / 2)
     fail = reconcile(tmp_path, tmp_path / "fail")
     assert fail["status"] == "fail" and fail["share_mismatch_days"] == 1

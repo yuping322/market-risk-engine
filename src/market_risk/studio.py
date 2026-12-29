@@ -78,6 +78,17 @@ def collect(label, source, cutoff=None):
                 "data_quality",
                 "reference_index",
                 "tracking_gap",
+                "risk_alert",
+                "quality_alert",
+                "ex10_up",
+                "above_ma20",
+                "above_ma60",
+                "sentiment",
+                "seal_rate",
+                "flow_intensity5",
+                "down_tail",
+                "top5_retention",
+                "missing_n",
             ]
         )
         .reset_index()
@@ -96,7 +107,7 @@ def collect(label, source, cutoff=None):
     return clean(data)
 
 
-def studio(runs, out, cutoff=None):
+def studio(runs, out, cutoff=None, allow_export=False):
     rows = []
     for spec in runs:
         label, _, path = str(spec).partition("=")
@@ -112,7 +123,13 @@ def studio(runs, out, cutoff=None):
     path = Path(out)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as f:
-        f.write(HTML.replace("__DATA__", payload))
+        template = HTML
+        if not allow_export:
+            template = template.replace('<button id="export">导出当前版本 JSON</button>', "")
+            template = "\n".join(
+                line for line in template.splitlines() if not line.startswith("el('export').onclick")
+            )
+        f.write(template.replace("__DATA__", payload))
     return dict(status="ok", runs=len(rows), output=str(path), research_only=True)
 
 
@@ -138,7 +155,7 @@ svg{width:100%;max-height:185px}pre{overflow:auto;font-size:13px;max-height:400p
 <div id="stamp"></div></div></header>
 <main><div class="cards" id="cards"></div>
 <section><h2>市场路径</h2><p>基准累计收益 · 逐日复利，点击日期查看当天原始指标</p>
-<div id="chart"></div><select id="day" aria-label="查看历史日"></select><p id="point"></p></section>
+<div id="chart"></div><select id="day" aria-label="查看历史日"></select><p id="point"></p><div id="pulse"></div><p id="historical" hidden>历史日只展示当时的市场观测。选择版本末日查看对应的风险矩阵、归因和持仓。</p></section>
 <section><div class="row"><h2>风格与贡献</h2><select id="style" aria-label="选择风格"></select></div>
 <p id="basis"></p><div id="spread"></div><p id="interpret"></p><div id="contributors"></div><details><summary>暴露、行业和残差分解</summary><pre id="detail"></pre></details></section>
 <section><h2>各版本与股票池对照</h2><div id="compare"></div><p>只比较同一方向的统计量。不同基准、日期或成分的差异不能直接解释为模型变化。</p></section>
@@ -177,7 +194,12 @@ function draw(){
  el('accounts').hidden=!r.books;if(r.books){put('booktitle',r.books.synthetic_weights?'示例组合 · 模拟权重':'组合风险');choices('book',Object.keys(r.books.books).map(k=>[k,k]));book()}
  put('raw',pretty(r));
 }
-function point(){const x=selected().history[+el('day').value];put('point',[x.pressure,x.structure,x.rotation,'基准 '+pct(x.benchmark),'等权 '+pct(x.equal),'低 Beta '+pct(x.low_beta),'覆盖 '+pct(x.coverage)].join('  ·  '))}
+function point(){const x=selected().history[+el('day').value];const past=+el('day').value!==selected().history.length-1;
+ el('historical').hidden=!past;
+ for(const section of document.querySelectorAll('main>section:not(:first-of-type)')) section.hidden=past||(section.id==='accounts'&&!selected().books);
+ el('cards').hidden=past;el('cards').style.display=past?'none':'';
+ cards('pulse',[['风险观察',x.risk_alert],['数据质量',x.quality_alert],['缺收益股数',x.missing_n],['剔除正贡献前十',pct(x.ex10_up)],['跌幅至少 3%',pct(x.down_tail)],['站上 20 日线',pct(x.above_ma20)],['站上 60 日线',pct(x.above_ma60)],['行业前五留存',pct(x.top5_retention)],['日线封板率',pct(x.seal_rate)],['情绪候选',x.sentiment],['5 日资金强度',pct(x.flow_intensity5)]]);
+ put('point',[x.pressure,x.structure,x.rotation,'基准 '+pct(x.benchmark),'等权 '+pct(x.equal),'低 Beta '+pct(x.low_beta),'覆盖 '+pct(x.coverage)].join('  ·  '))}
 function style(){
  const k=el('style').value,get=r=>k==='low'?r.diagnostics.beta:r.diagnostics.styles[k],v=get(selected());
  put('basis','暴露 '+v.exposure_date+'  /  实现 '+v.realized_date+'  /  有效 '+v.n+' 股  /  5 日均值的 252 日分位 '+pct(v.percentile_252)+'（有效 '+v.valid_252+'）');

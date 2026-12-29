@@ -1,6 +1,8 @@
 # market-risk-engine
 
-A 股市场风格与组合风险分析 · 0.4.0
+A 股市场风格与组合风险分析 · 0.5.0
+
+**[0.5 使用说明与验收](docs/V05.md)** · [分项进展和依赖](docs/acceptance/implementation.md)
 
 **[交付索引](docs/DELIVERIES.md)** · [历史行业与估值恢复](docs/acceptance/history.md) · [模拟研究观察与跨项目验收](docs/acceptance/research-90.md)
 

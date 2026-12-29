@@ -25,9 +25,16 @@ class Study:
     style_history: pd.DataFrame = field(default_factory=pd.DataFrame)
     history_gaps: list = field(default_factory=list)
 
+    boards: pd.DataFrame = field(default_factory=pd.DataFrame)
+    gaps: pd.DataFrame = field(default_factory=pd.DataFrame)
 
-def estimate(data, days=180):
-    x = features(data)
+
+def estimate(data, days=180, extended=True):
+    from .pulse import measure, finish, GAPS, Ladder, sentiment
+
+    ladder = Ladder()
+    gaps = []
+    x = features(data, extended)
     dates = x.index.get_level_values(0).unique()
     if days < 1 or len(dates) < days + 252:
         raise ValueError("need 252 warmup sessions plus analysis days")
@@ -70,7 +77,7 @@ def estimate(data, days=180):
                 if count > 1:
                     z = (vals - vals.mean(axis=0)) / vals.std(axis=0)
                     obs["correlation"] = (z.sum(axis=1).var() - count) / (count * (count - 1))
-            industries.append(sec.assign(date=day))
+
             obs.update(date=day, model_n=s.meta["model_n"], coverage=s.meta["weight_covered"])
             # A prediction is scored independently of today's cross-sectional fit.
             if len(market) >= 60:
@@ -108,6 +115,10 @@ def estimate(data, days=180):
             except ValueError as e:
                 obs["calibration_reason"] = "fit_failed"
                 issues.append({"date": str(day.date()), "fit": str(e)})
+            if extended:
+                measure(day, prior, raw, obs, sec, gaps)
+                ladder.update(day, raw, obs)
+            industries.append(sec.assign(date=day))
             market.append(obs)
         recent.append(s)
         prior = s
@@ -124,12 +135,15 @@ def estimate(data, days=180):
     residuals = pd.DataFrame(res).T.reindex(daily.index)
     history = pd.DataFrame(extra, index=dates[-lookback:-days])
     spreads = daily.filter(regex="^spread_")
+    sectors = rotation(pd.concat(industries, ignore_index=True))
+    if extended:
+        daily, sectors = finish(sentiment(daily), sectors)
     return Study(
         recent,
         daily,
         factors,
         residuals,
-        rotation(pd.concat(industries, ignore_index=True)),
+        sectors,
         pd.DataFrame(cal),
         risk,
         issues,
@@ -138,6 +152,8 @@ def estimate(data, days=180):
         pd.DataFrame(coverage),
         pd.concat([history, spreads]) if extra else spreads,
         history_gaps,
+        ladder.table(),
+        pd.DataFrame(gaps, columns=GAPS),
     )
 
 

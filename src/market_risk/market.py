@@ -275,6 +275,17 @@ def themes(members, observations):
         raise ValueError("duplicate theme")
     members = members.copy()
     members["date"] = pd.to_datetime(members.date)
+    if (
+        members[["date", "symbol", "theme"]].isna().any().any()
+        or members.duplicated(["date", "symbol", "theme"]).any()
+    ):
+        raise ValueError("invalid theme key")
+    if "known_at" in members:
+        from .context import clock
+
+        cutoff = members.date.dt.tz_localize("Asia/Shanghai") + pd.Timedelta(hours=20)
+        if members.known_at.map(clock).gt(cutoff).any():
+            raise ValueError("late theme membership")
     members["date"] = members.date.map(dict(zip(observations.index[:-1], observations.index[1:])))
     parts = []
     for day, x in members.dropna(subset=["date"]).groupby("date"):
@@ -289,6 +300,7 @@ def themes(members, observations):
                 members=("symbol", "size"),
                 n=("r", "count"),
                 overlap=("overlap", "sum"),
+                best=("r", "max"),
             )
             .assign(date=day)
             .reset_index()
@@ -296,6 +308,9 @@ def themes(members, observations):
     if not parts:
         raise ValueError("no dated theme coverage")
     out = pd.concat(parts, ignore_index=True)
+    out["ex_leader"] = (out.ret * out.n - out.best) / (out.n - 1).where(out.n > 1)
+    out["unique_day_members"] = out.date.map(members.groupby("date").symbol.nunique())
+    out["gross_day_members"] = out.groupby("date").members.transform("sum")
     out["unknown"] = out.members - out.n
     out["overlap_rate"] = out.overlap / out.members
     return out

@@ -107,7 +107,8 @@ class Lake:
                 check=False,
             )
 
-    def read(self, name, start=None, end=None):
+    def read(self, name, start=None, end=None, *, projection=None):
+        fields = projection or FIELDS[name].split()
         frames = []
         for p in self.doc["partitions"]:
             if p["dataset"] != name:
@@ -164,13 +165,7 @@ class Lake:
                 self.partitions[key]["field_state_sha256"] = hashlib.sha256(raw).hexdigest()
             frame = (
                 pq.ParquetFile(path)
-                .read(
-                    columns=[
-                        c
-                        for c in columns
-                        if c in FIELDS[name].split() or c.removesuffix("_unit") in FIELDS[name].split()
-                    ]
-                )
+                .read(columns=[c for c in columns if c in fields or c.removesuffix("_unit") in fields])
                 .to_pandas()
             )
             if start and "date" in frame:

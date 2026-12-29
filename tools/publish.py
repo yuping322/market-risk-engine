@@ -223,6 +223,11 @@ def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, r
             "calibration_audit",
             "weekly",
             "daily_quality",
+            *(
+                n
+                for n in ("missing_returns", "board_audit", "walk_forward", "sensitivity")
+                if (source / (n + ".csv")).is_file()
+            ),
         ):
             path = stage / "calibration" / dated / release_id / key / (name + ".parquet")
             path.parent.mkdir(parents=True, exist_ok=True)

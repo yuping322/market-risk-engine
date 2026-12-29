@@ -54,6 +54,13 @@ def test_publish_and_clients(tmp_path, shared):
     assert len(c.industries.latest()) == 4
     r = open_client(store.root, universe="csi1000").risk.latest()
     assert r["extensions"]["research_only"] and r["schema_version"] == "risk_model/2.0"
+    from market_risk.watch import watch
+
+    checks = watch(store.root, day, tmp_path / "local.db")
+    assert checks["status"] == "ok"
+    assert checks["checks"]["broad"]["axis"] == checks["checks"]["csi1000"]["axis"]
+    assert len(c.research.latest()["walk_forward"]) > 0
+    assert (shared / "board_audit.csv").exists()
     repair(store, c.record, tmp_path / "github")
     assert (tmp_path / "github/latest/market.md").exists()
     store.path(item["path"]).write_text("{}")
@@ -406,3 +413,42 @@ def test_receipt_changed_while_uploading(tmp_path, shared):
     with pytest.raises(ValueError, match="receipt changed"):
         publish(store, stage, item, *current(store), before_advance=reject)
     assert current(store)[0] is None
+
+
+def test_environment_overlay_and_matrix(tmp_path, shared):
+    import pandas as pd
+    from market_risk.context import fingerprint
+    from market_risk.overlay import overlay
+    from market_risk.strategy import matrix
+
+    dates = pd.read_csv(shared / "market.csv").date
+    start, end = dates.iloc[-2:]
+    source = tmp_path / "source.json"
+    r = dict(
+        strategy="x",
+        version="1",
+        date=end,
+        environment_date=start,
+        status="filled",
+        signal_at=end + "T08:30:00+08:00",
+        start=end + "T09:30:00+08:00",
+        end=end + "T15:00:00+08:00",
+        gross=0.01,
+        baseline=0.005,
+    )
+    source.write_text(json.dumps([r]))
+    matrix(shared, source, tmp_path / "matrix")
+    obj = json.loads((tmp_path / "matrix").read_text())
+    assert obj["observations"][0]["edge"] == 0.005 and obj["cells"][0]["insufficient"]
+    source.write_text(json.dumps([dict(r, start=start + "T15:00:00+08:00")]))
+    with pytest.raises(ValueError, match="clock"):
+        matrix(shared, source, tmp_path / "future")
+    at = start + "T15:00:00+08:00"
+    quote = dict(observed_at=at, published_at=at)
+    item = dict(status="ok", observation=quote, digest=fingerprint(quote), delta={"return": 0.01})
+    source.write_text(
+        json.dumps(dict(mode="replay", snapshots=[dict(cutoff=at, series={"HSI": item}, events=[])]))
+    )
+    overlay(shared, source, tmp_path / "overlay", source)
+    data = json.loads((tmp_path / "overlay").read_text())
+    assert len(data["trials"]) == 4 and data["narrative"]["mode"] == "template"

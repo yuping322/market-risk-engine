@@ -34,7 +34,7 @@ def read_table(root, name, fields):
 
 def reconcile(root, out, tolerance=0.01, fee_bps=None, start=None, end=None, panel=None):
     root, out = Path(root), Path(out)
-    if not np.isfinite(tolerance) or tolerance <= 0:
+    if not np.isfinite(tolerance) or not 0 < tolerance <= 0.01:
         raise ValueError("invalid tolerance")
     hashes = {}
 
@@ -72,6 +72,7 @@ def reconcile(root, out, tolerance=0.01, fee_bps=None, start=None, end=None, pan
         raise ValueError("require positive NAV and long positions")
     interest = optional(c, "cash_interest")
     financing = optional(c, "financing_cost")
+    absolute = "benchmark_return" not in p
     benchmark = optional(p, "benchmark_return")
     if (financing < 0).any() or (benchmark <= -1).any():
         raise ValueError("invalid financing or benchmark")
@@ -152,7 +153,7 @@ def reconcile(root, out, tolerance=0.01, fee_bps=None, start=None, end=None, pan
     result = {
         "status": "fail" if broken.any() else "ok",
         "net_attribution": "blocked" if broken.any() else "available",
-        "benchmark": "statement" if "benchmark_return" in p else "zero",
+        "benchmark": "statement" if "benchmark_return" in p else "unavailable",
         "opening_positions_verified": bool(abs(opening_equity) <= tolerance),
         "share_mismatch_days": int((share_gap > 1e-8).sum()),
         "sessions": len(c),
@@ -175,12 +176,16 @@ def reconcile(root, out, tolerance=0.01, fee_bps=None, start=None, end=None, pan
         result["opening_exception"] = "initial account must start from cash"
         broken.iloc[0] = True
         result["fail_days"] = int(broken.sum())
-    linked = None if broken.any() else linked_periods(effects, p.nav_open, benchmark, start, end)
+    linked = (
+        None
+        if broken.any()
+        else linked_periods(effects, p.nav_open, benchmark, start, end, absolute=absolute)
+    )
     factor = None
     if panel is not None:
         hashes["panel"] = digest(panel)
         result["net_factors"] = "blocked"
-        if linked:
+        if linked and not absolute:
             try:
                 decomposition = factor_bridge(panel, securities, effects, p.nav_open, benchmark, start, end)
                 target = (net - benchmark * p.nav_open).loc[decomposition.index]
@@ -233,11 +238,12 @@ def reconcile(root, out, tolerance=0.01, fee_bps=None, start=None, end=None, pan
             "nav_close": p.nav_close,
             "trade_flow": signed,
             "valuation_and_trading": marked,
-            "benchmark_return": benchmark,
+            "benchmark_return": np.nan if absolute else benchmark,
             **{k: effects[k] for k in effects if k != "dividends"},
             "failed": broken,
         }
     ).to_csv(out / "bridge.csv")
+    result["bridge_sha256"] = digest(out / "bridge.csv")
     if factor is not None:
         decomposition.to_csv(out / "net_factor_effects_cny.csv")
         dump(

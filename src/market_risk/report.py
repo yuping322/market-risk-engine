@@ -120,6 +120,46 @@ def render(study, styles, state, books, header, calibration, theme, errors):
         + "".join(f"<section>{title}<b>{v}</b></section>" for title, v in tiles)
         + "</div>"
     )
+    if "risk_alert" in d:
+        doc.append("<h2>收盘核对</h2>")
+        add(
+            ["风险观察", "相对前日", "质量", "上涨 / 平 / 下跌", "正收益行业", "剔除最强后转负行业"],
+            [
+                [
+                    d.risk_alert,
+                    d.risk_change,
+                    d.quality_alert,
+                    f"{d.advancers} / {d.bin_flat} / {d.decliners}",
+                    f"{d.industry_up} / {d.industry_n}",
+                    d.fragile_industries,
+                ]
+            ],
+        )
+        add(
+            [
+                "剔除正贡献前十",
+                "下跌至少 3%",
+                "站上 MA20",
+                "站上 MA60",
+                "同域封板率",
+                "资金强度 5 日",
+                "量价资金",
+            ],
+            [
+                [
+                    pct(d.ex10_up),
+                    pct(d.down_tail),
+                    pct(d.above_ma20),
+                    pct(d.above_ma60),
+                    pct(d.seal_rate),
+                    pct(d.flow_intensity5),
+                    d.price_flow,
+                ]
+            ],
+        )
+        doc.append(
+            "<p>昨日本池模型样本，按有效收益统计。封板由日线价格估算。资金强度按同一有效样本的净额与成交额计算。仅作描述。</p>"
+        )
     doc.append(navigator(study))
     heading(1, "风格证据")
     doc.append(

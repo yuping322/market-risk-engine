@@ -90,6 +90,7 @@ def run(
     capital=1e7,
     market_only=False,
     shared=False,
+    legacy=False,
 ):
     if shared and (market_only or positions or theme or scenarios):
         raise ValueError("shared runs exclude private inputs")
@@ -109,6 +110,7 @@ def run(
         "capital": capital,
         "market_only": market_only,
         "shared": shared,
+        "legacy": legacy,
         "engine": __version__,
         "runtime": runtime(),
         "inputs": inputs,
@@ -140,7 +142,7 @@ def run(
     data = data[data.date <= day]
     if data.date.max() != day:
         raise ValueError("no data on requested session")
-    study = estimate(data, days)
+    study = estimate(data, days, extended=not legacy)
     s = study.recent[-1]
     style = styles(study)
     tests = evidence(study)
@@ -163,6 +165,14 @@ def run(
             frame.to_csv(tmp / (name + ".csv"), index=index, float_format="%.12g", encoding="utf-8-sig")
 
         csv("market", study.daily, True)
+        if not legacy:
+            csv("missing_returns", study.gaps)
+            csv("board_audit", study.boards)
+            from .trials import research_tables
+
+            trials, sensitivity, cells = research_tables(study.daily)
+            csv("walk_forward", trials)
+            csv("sensitivity", sensitivity, True)
         csv("factor_returns", study.factors, True)
         csv("industry", study.sectors)
         csv("styles", style)
@@ -186,6 +196,23 @@ def run(
                     "model_n",
                     "coverage",
                     "realized_weight",
+                    *(
+                        []
+                        if legacy
+                        else [
+                            "pool_n",
+                            "quoted_n",
+                            "classified_n",
+                            "prior_n",
+                            "quote_coverage",
+                            "industry_coverage",
+                            "model_coverage",
+                            "realization_coverage",
+                            "calibration_eligible",
+                            "calibration_included",
+                            "calibration_reason",
+                        ]
+                    ),
                     "fit_n",
                     "condition",
                     "residual_rms",
@@ -221,10 +248,18 @@ def run(
         )
         from .diagnostics import diagnostics
 
-        dump(tmp / "research_diagnostics.json", diagnostics(study))
+        detail = diagnostics(study)
+        if not legacy:
+            detail["sentiment_style"] = cells
+            detail["walk_forward"] = trials.drop(columns="dates").to_dict("records")
+        dump(tmp / "research_diagnostics.json", detail)
         if theme:
             try:
                 topics = themes(pd.read_csv(theme), study.returns)
+                if not legacy:
+                    from .pulse import phases
+
+                    topics = phases(topics, study.daily.index, "theme")
                 csv("themes", topics)
             except (KeyError, ValueError) as e:
                 errors.append({"theme": str(e)})

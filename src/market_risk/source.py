@@ -40,7 +40,7 @@ def financial(path, dates):
     )
 
 
-def prepare(root, output, start, end, universe="csi1000"):
+def prepare(root, output, start, end, universe="csi1000", isolate_dividend_conflicts=False):
     root = Path(root)
     if Path(output).exists() or Path(output).with_suffix(".source.json").exists():
         raise FileExistsError(output)
@@ -68,6 +68,7 @@ def prepare(root, output, start, end, universe="csi1000"):
     sw = dict(tuple(sectors.groupby("ts_code")))
     rows = []
     absent = []
+    isolated = []
     for sym in symbols:
         name = sym.replace(".", "_") + ".parquet"
         f = root / "stocks" / name
@@ -78,7 +79,13 @@ def prepare(root, output, start, end, universe="csi1000"):
         q["r"] = q.pop("pct_change") / 100
         q["symbol"] = sym
         q["market"] = market
-        q["dividend"] = dividends(base / "dividend" / name, dates, q.close)
+        try:
+            q["dividend"] = dividends(base / "dividend" / name, dates, q.close)
+        except ValueError as exc:
+            if not isolate_dividend_conflicts or str(exc) != "invalid or ambiguous dividend":
+                raise
+            isolated.append(sym)
+            q["dividend"] = float("nan")
         basics = _daily(base / "daily_basic" / name, ["total_mv", "pe_ttm", "pb", "turnover_rate_f"], dates)
         q = q.join(basics.rename(columns={"total_mv": "cap", "turnover_rate_f": "turnover"}))
         # Tushare total_mv is in ten thousand yuan. Canonical cap is yuan.
@@ -134,6 +141,7 @@ def prepare(root, output, start, end, universe="csi1000"):
         },
         "requested_symbols": len(symbols),
         "absent_files": absent,
+        "isolated_dividends": isolated,
         "sessions": len(dates),
         "from": str(dates[0].date()),
         "through": end,

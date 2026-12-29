@@ -108,6 +108,36 @@ def verify(path: Path, report: dict) -> None:
             and weights == (raw.get("extensions") or {}).get("benchmark_weights")
             and all(type(w) in (int, float) and math.isfinite(w) for w in weights)
         )
+    import numpy as np
+
+    checks["axes_preserved"] = model.symbols == tuple(raw["symbols"]) and model.factor_names == tuple(
+        raw["factor_names"]
+    )
+    for key in ("factor_covariance", "specific_variance", "exposures"):
+        checks[key + "_preserved"] = np.array_equal(np.asarray(getattr(model, key)), np.asarray(raw[key]))
+    if checks.get("benchmark_preserved"):
+
+        def variance(b, f, d, w):
+            w = np.asarray(w, dtype=float)
+            v = np.asarray(b).T @ w
+            return float(v @ np.asarray(f) @ v + (w * w) @ np.asarray(d))
+
+        loaded = variance(
+            model.exposures,
+            model.factor_covariance,
+            model.specific_variance,
+            model.extensions["benchmark_weights"],
+        )
+        expected = variance(
+            raw["exposures"],
+            raw["factor_covariance"],
+            raw["specific_variance"],
+            raw["extensions"]["benchmark_weights"],
+        )
+        checks["variance_preserved"] = (
+            math.isfinite(loaded) and loaded >= 0 and abs(loaded - expected) <= 1e-12
+        )
+        report["benchmark_variance"] = loaded
     report["checks"] = checks
     report["status"] = "PASS" if all(checks.values()) else "FAIL"
 
