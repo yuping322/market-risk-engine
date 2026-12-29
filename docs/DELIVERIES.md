@@ -8,6 +8,7 @@
 |---|---|---|
 | 今天有哪些公开信息 | [指数日报归档](https://github.com/yuping322/market-risk-engine/tree/reports/daily) | 先看交易日期。index_only 只含公开指数 |
 | 市场风格与风险模型更新了吗 | [云端运行和客户端](CLOUD.md) · [验收标准](SERVICE.md) | Drive 的 reports 是人读报告，operations 留下运行回执。下游调用客户端检查最新版本、有效期和两个股票池 |
+| 能否依赖定时交付 | [2026-12-29 例行复核](acceptance/routine-20261229.md) · [跨月验收](SERVICE.md) | 分开核对任务运行、报告日期和正式版本。历史复核不会自动更新 |
 | 历史行业与估值如何恢复 | [数据平台写入说明](https://github.com/yuping322/quant-data-platform/blob/main/docs/fulla-history.md) · [历史重建核对](acceptance/history.md) | 可复现历史修订。历史可见性需另有当时的接收记录 |
 | 原 analysis_v2 能力迁到了哪里 | [迁移清单](migration-status.csv) · [逐项处置](factor-disposition.csv) · [因子输入](factor-inputs.csv) | 对照实际口径和限制，保留尚未验证项 |
 | 模拟盘和研究试验如何复核 | [90 天观察规则和跨项目验收](acceptance/research-90.md) | 仅模拟，收益复算一致与取得前瞻资格分别统计 |
