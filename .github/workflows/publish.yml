@@ -36,7 +36,6 @@ jobs:
       OPENBLAS_NUM_THREADS: '1'
       OMP_NUM_THREADS: '1'
       RCLONE_TPSLIMIT: '6'
-      RCLONE_CONFIG: ${{ runner.temp }}/rclone.conf
     steps:
       - uses: actions/checkout@v5
         with:
@@ -54,6 +53,8 @@ jobs:
           CONF: ${{ secrets.RCLONE_CONF }}
         run: |
           set -euo pipefail
+          export RCLONE_CONFIG="$RUNNER_TEMP/rclone.conf"
+          echo "RCLONE_CONFIG=$RCLONE_CONFIG" >> "$GITHUB_ENV"
           if [[ -n "$CONF" ]]; then
             umask 077
             printf '%s\n' "$CONF" > "$RCLONE_CONFIG"
