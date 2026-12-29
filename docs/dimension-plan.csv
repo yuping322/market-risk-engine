@@ -1,0 +1,22 @@
+﻿旧维度,建议解释,建议阶段,旧输入名数,原最低项数,迁移验收重点,原输入,原反向项
+BetaRisk,低 Beta,首批,1,1,固定沪深300、252日的旧定义与等权池、60日的现定义分列。旧低减高与模型正向 Beta 分开。,beta_raw_extra,beta_raw_extra
+SMB,小盘相对大盘,首批,3,1,小减大、指数差和回归的正向市值收益分列。禁用成交额或股价无标记代替市值。,natural_log_of_market_cap|non_linear_size|cube_of_size,natural_log_of_market_cap|non_linear_size|cube_of_size
+Trend,中期趋势,首批,14,3,分清回看窗口，剔除重复输入，与动量纯因子收益并排。,momentum|mom_1y|price_1m|price_3m|plrc_6|plrc_12|plrc_24|bbic|bull_power|relative_strength|cumulative_range|gs_ret_std_20|talib_ADX_14|talib_DX_21,
+ReversalShort,短期反转,首批,4,1,单独处理跳空和涨跌停，对比冲击日与后续收益。,reverse_1m|return_max_1m|clo_5d_60d|distance_to_low_20,reverse_1m|return_max_1m|clo_5d_60d|distance_to_low_20
+Defense,防御,首批,11,3,拆开低估值、高股息和低波。逐个确认估值比率方向与负值处理。,pb_ratio|pe_ratio|ps_ratio|dividend_yield_ratio|close_max_div_min_1m|volatility_20|volatility_60|downside_risk|var_95_20|max_drawdown_20|atr_6,volatility_20|volatility_60|downside_risk|var_95_20|max_drawdown_20|atr_6
+VolatilityRisk,波动与下行风险,首批,6,2,波动率、下行风险和回撤各算一组，检查与防御重复。,volatility_20|var_95_20|max_drawdown_20|atr_6|vol_10|gs_average_drawdown,volatility_20|var_95_20|max_drawdown_20|atr_6|vol_10|gs_average_drawdown
+Liquidity,流动性,首批,7,1,统一可交易性方向，换手、非流动性和冲击分开。,liquidity_amihud|liquidity_barra|liquidity|turnover_mean_1m|corr_close_turnover|dlta_liquid|average_share_turnover_quarterly,liquidity_amihud
+Sector,行业,首批,28,5,从哑变量平均改为时点行业面板。按版本处理行业变更、基准与覆盖。,agriculture_forestry_fishery|mining|chemical|steel|nonferrous_metals|electronics|automobile|household_appliances|food_beverage|textile_apparel|light_manufacturing|building_materials|building_decoration|power_equipment|machinery|national_defense|computer|media|communications|banking|nonbank_finance|real_estate|utilities|transportation|retail_trade|pharmaceutical_biotech|social_services|environmental_protection,
+Dividend,红利,扩展,1,1,明确已公告、除权或过去12个月口径，检验与价值重叠。,dividend_yield_ratio,
+Growth,成长,扩展,8,1,用财报可见时间并处理非正基数和重述。,yoy_or_q|yoy_op_q|yoy_np_q|yoy_eps|yoy_roe|total_asset_growth_rate|net_asset_growth_rate|yoy_total_assets,
+CashFlow,现金流,扩展,5,1,区分现金流收益率、现金余额与偿债指标，排除同义项重复。,cash_flow_to_price_ratio|cfp|ocfp|cash_and_equivalents_per_share|cash_to_current_liability,
+Leverage,杠杆,扩展,7,1,区分偿债与负债方向，金融与非金融单独比较。,debt_asset_ratio|debt_to_equity_ratio|leverage|market_leverage|current_ratio|quick_ratio|long_term_debt_ratio,debt_asset_ratio|debt_to_equity_ratio|leverage|market_leverage|long_term_debt_ratio
+Efficiency,经营效率,重审,5,1,核验换手、市值及资产项目的经济含义，未通过前不发布综合分。,turnover_ratio|capitalization|operating_assets|safexp_operrev|delta_turn,
+Flow,交易与资金,扩展,13,2,价量代理、真实资金流和融资余额分别展示，标记延迟。,force_index|money_flow_20|cmf_20|mawvad|wvad|volume_ratio_20|amt_1m_3m|davol_5|davol_20|volume_zscore_20|tvstd_6|vema_26|ln_volume_mean_1m,amt_1m_3m|davol_5|davol_20|volume_zscore_20|tvstd_6|vema_26|ln_volume_mean_1m
+Theme,情绪与题材,重审,15,3,旧价量指标可作情绪代理。真实题材另需时点成分、热度和重叠统计。,ar|br|psy|vr|cmf_20|force_index|money_flow_20|wvad|mawvad|volume_ratio_20|body_ratio|upper_shadow_ratio|lower_shadow_ratio|close_location_value|corr_close_turnover,
+VolumePrice,价量,合并研究,2,2,与 Pattern 共用底层特征，保留旧维度对照，不重复计票。,close_open_ratio|high_low_ratio,
+Pattern,日内形态,合并研究,3,2,日内收盘位置与振幅分列，校验涨跌停与零振幅。,close_open_ratio|high_low_ratio|close_location_value,
+Alpha,价格强度,重审,7,3,旧名称绑定多项趋势指标。检查与 Trend 重复，不称为超额收益预测。,price_1m|price_3m|plrc_6|plrc_12|plrc_24|bbic|bull_power,
+MacroLink,宏观联动,换方法,2,1,黄金与 SHIBOR 先做时间序列。个股敏感度另做滚动估计，禁用同日常数分组。,gold_ts_momentum|shibor_ts_momentum,gold_ts_momentum|shibor_ts_momentum
+Macro,宏观背景,新增候选,0,0,原映射为空。明确利率与信用等来源、发布时间和修订版本后启用。,,
+Analyst,一致预期,新增候选,0,0,原映射为空。区分首次披露、修订、覆盖变化和陈旧预测，缺时点则停用。,,

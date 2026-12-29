@@ -1,0 +1,11 @@
+{
+  "solver": "CLARABEL",
+  "status": "optimal",
+  "style_max": 0.050000001527378886,
+  "style_limit": 0.05,
+  "sector_max": 0.009999996881652852,
+  "sector_limit": 0.01,
+  "n": 999,
+  "covariance_projected": false,
+  "scope": "numerical only, synthetic alpha and benchmark starting book"
+}

@@ -1,0 +1,49 @@
+# market-risk-engine
+
+A 股市场风格与组合风险分析 · 0.1.0 离线研究版
+
+用一组逐日股票暴露解释市场、持仓损益与风险。支持无持仓研究，单独发布市场、风险和组合文件。数字为小数收益，时间为上海时区。历史获取时间使用模拟假设，文件只能用于隔离研究。没有账户连接、订单、定时任务和调仓权限。
+
+[开发计划与验收](docs/PLAN.md) · [实际回放](docs/ACCEPTANCE.md) · [模型与接口](docs/METHODS.md) · [完整产品设计](docs/market-risk-engine.md) · [21 维迁移清单](docs/dimension-plan.csv) · [因子对照](docs/factor-inputs.csv)
+
+## 快速验证
+
+已安装项目的本机环境使用 .venv/bin/mre。其他环境需要 Python 3.11+ 和读取 quant-core 仓库的权限，安装用 uv venv 后执行 uv pip install -e '.[dev]'。不需要旧 analysis_v2。命令在项目目录下执行。为保护历史结果，准备面板与运行目标需使用新路径。
+
+```sh
+.venv/bin/python -m pytest -q
+.venv/bin/python examples/generate.py local/fixture
+.venv/bin/mre run --panel local/fixture/panel.parquet --asof 2024-06-28 --days 130 \
+  --positions local/fixture/positions.csv --theme local/fixture/theme.csv \
+  --scenarios examples/shocks.json --out runs/fixture
+.venv/bin/mre verify runs/fixture
+```
+
+上述生成器用 390 个工作日模拟股票，模拟日期未扣除交易所假期。真实回放使用沪深 300 交易日。以下为本次本机样本的复现方法。
+
+```sh
+.venv/bin/mre prepare --root ../qsearch/data --start 2024-06-03 --end 2026-06-10 \
+  --universe csi1000 --output local/replay.parquet
+.venv/bin/mre run --panel local/replay.parquet --asof 2026-06-10 --days 180 \
+  --scenarios examples/shocks.json --out runs/replay
+.venv/bin/mre verify runs/replay
+.venv/bin/mre compare runs/csi1000 runs/replay
+```
+
+最后一行适用于已有本次样本目录的本机。prepare 还支持 --universe all，使用本地可用股票的市值加权基准。输入也可来自任意满足 [数据契约](docs/METHODS.md) 的 Parquet。使用 --market-only 关闭组合与风险文件导出。--capital 指定变现日压力的名义本金，单位元，默认 1000 万元。未上传持仓时给出两套明确标记的示例权重。自定义持仓不会与示例混用。
+
+## 阅读结果
+
+先看运行目录的 report.html，再对照 market_snapshot.json 及 styles.csv 的分组、行业内和回归结果。market.csv、industry.csv、factor_returns.csv、residuals.csv、calibration.csv 提供逐日数据。exposures.csv 是最近一个交易日的暴露。风险文件 risk_model.json 使用 risk_model/2.0。portfolio_diagnostics.json 包含冲击、持仓重合与逐日、多期归因。securities.csv 给出个股风险贡献和变现天数。themes.csv 只在提供历史成分时生成。
+
+manifest.json 记录源码、输入、参数、版本、产物摘要和错误。run 正常退出码为 0，部分产出为 2，输入或关键计算异常为 1。verify 复核文件完整性，不对经济有效性或来源真实性背书。compare 报告摘要变化。历史发布不覆盖，回退时直接读取上次通过验收的目录。
+
+## 开发
+
+```sh
+ruff check src tests examples tools
+ruff format --check src tests examples tools
+.venv/bin/python -m pytest -q
+```
+
+FPE 工具只在配备对应 FPE 依赖的独立环境运行，详见验收文档。不要把外部仓库源码放进运行包。local/、runs/、虚拟环境、账户和行情文件均不纳入版本管理。
