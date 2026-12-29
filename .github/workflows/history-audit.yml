@@ -1,0 +1,50 @@
+name: Historical data reconciliation
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '27 5 6 * *'
+permissions:
+  contents: read
+concurrency:
+  group: historical-data-reconciliation
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: github.repository_id == '1515995750' && github.repository == 'yuping322/market-risk-engine' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Install pinned environment
+        run: |
+          sudo apt-get -o Acquire::Retries=4 update -qq
+          sudo apt-get -o Acquire::Retries=4 install -y -qq rclone
+          python -m pip install -q -e . -c tools/cloud-constraints.txt
+      - name: Verify immutable archive and reconcile the two universes
+        id: check
+        env:
+          CONF: ${{ secrets.RCLONE_CONF }}
+          LAKE: ${{ vars.GDRIVE_LAKE_PATH || 'gdrive:Shared_Quant_Market_Data_FullA' }}
+          OUTPUT: ${{ vars.GDRIVE_RISK_PATH || 'gdrive:Shared_Quant_Market_Risk' }}
+          RCLONE_TPSLIMIT: '6'
+        run: |
+          set -euo pipefail
+          umask 077
+          export RCLONE_CONFIG="$RUNNER_TEMP/reconcile.conf"
+          log="$RUNNER_TEMP/reconcile.log"
+          trap 'unlink "$RCLONE_CONFIG"; if [[ -f "$log" ]]; then unlink "$log"; fi' EXIT
+          test -n "$CONF"
+          printf '%s\n' "$CONF" > "$RCLONE_CONFIG"
+          unset CONF
+          python -m tools.revision_check > "$log" 2>&1
+          echo "phase=verified_reconstruction_only" >> "$GITHUB_OUTPUT"
+      - name: Report status without data
+        if: always()
+        env:
+          STATUS: ${{ steps.check.outputs.phase || 'unverified' }}
+        run: echo "History audit · $STATUS" >> "$GITHUB_STEP_SUMMARY"

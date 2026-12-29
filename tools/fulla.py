@@ -33,16 +33,16 @@ FIELDS = {
 
 
 class Lake:
-    def __init__(self, root, cache):
+    def __init__(self, root, cache, *, snapshot=None):
         self.store = Store(root, cache)
-        self.id = self.store.read("snapshots/CURRENT").decode().strip()
+        self.id = self.store.read("snapshots/CURRENT").decode().strip() if snapshot is None else snapshot
         if not re.fullmatch("snap_[0-9]{14}_[a-f0-9]{10}", self.id):
             raise ValueError("invalid snapshot ID")
         self.doc = json.loads(self.store.read("snapshots/" + self.id + ".json"))
         if self.doc["snapshot_id"] != self.id or self.doc["status"] != "COMMITTED":
             raise ValueError("uncommitted source")
         self.created = timestamp(self.doc["created_at"])
-        self.history = pin(self.store)
+        self.history = pin(self.store) if snapshot is None else None
         self.partitions = {}
         self.names = {p["dataset"] for p in self.doc["partitions"]}
 

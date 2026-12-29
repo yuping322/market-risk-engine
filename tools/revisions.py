@@ -39,7 +39,7 @@ def pin(store):
     return dict(id=sid, manifest_sha256=ref["sha256"], metadata=meta, partitions=doc["partitions"])
 
 
-def load_history(store, revision, start, end):
+def read_frames(store, revision):
     meta = revision["metadata"]
     archive = Store(store.root + "/history/releases/" + revision["id"], store.cache)
     frames = {}
@@ -68,6 +68,12 @@ def load_history(store, revision, start, end):
         ):
             raise ValueError("inconsistent history partition")
         frames[name] = pq.ParquetFile(archive.fetch(base + "/data.parquet", digest)).read().to_pandas()
+    return frames
+
+
+def load_history(store, revision, start, end):
+    meta = revision["metadata"]
+    frames = read_frames(store, revision)
     values = frames["stock_valuation"]
     counts = values.groupby("date").market_cap.count()
     if (
