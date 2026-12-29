@@ -1,0 +1,32 @@
+{
+  "snapshot": "snap_20261229021939_5744cadf07",
+  "tables": {
+    "stock_daily": {
+      "rows": 127222,
+      "status": "complete"
+    },
+    "stock_valuation": {
+      "rows": 127222,
+      "status": "complete"
+    },
+    "industry": {
+      "rows": 274,
+      "status": "complete"
+    },
+    "fina_indicator": {
+      "rows": 2090,
+      "status": "complete"
+    },
+    "index_daily": {
+      "rows": 490,
+      "status": "complete"
+    }
+  },
+  "rows": 126965,
+  "sha256": "cda0a60cd3061f3cc57f359cca0b0b603d37befee3db7ee3a00aeaef7b0a8791",
+  "benchmark": "000300.SH",
+  "universe": "cap_weighted",
+  "weight_divisor": 100,
+  "clock": "published_date_only",
+  "actual_receipts": false
+}

@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 from . import __version__
 from .books import portfolios
+from .validation import evidence
 from .market import history, themes, indicators
 from .model import export_risk
 from .report import render
@@ -25,6 +26,8 @@ def clean(v):
         return {str(k): clean(x) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
         return [clean(x) for x in v]
+    if isinstance(v, pd.Timestamp):
+        return v.isoformat()
     if isinstance(v, np.generic):
         v = v.item()
     if isinstance(v, float) and not np.isfinite(v):
@@ -42,12 +45,23 @@ def verify(directory):
     root = Path(directory)
     manifest = json.loads((root / "manifest.json").read_text())
     files = manifest["files"]
+    if root.is_symlink() or (root / "manifest.json").is_symlink():
+        raise ValueError("manifest link rejected")
+    if not {"market.csv", "market_snapshot.json", "styles.csv", "exposures.csv"} <= set(files):
+        raise ValueError("incomplete release")
     if not files or set(files) != {p.name for p in root.iterdir() if p.name != "manifest.json"}:
         raise ValueError("manifest contents differ")
     for name, sha in files.items():
         path = root / name
         if path.is_symlink() or not path.is_file() or digest(path) != sha:
             raise ValueError(f"bad digest {name}")
+    market = json.loads((root / "market_snapshot.json").read_text())
+    if any(manifest[k] != market[k] for k in ("run_id", "as_of", "known_at", "valid_until")):
+        raise ValueError("manifest metadata mismatch")
+    if "risk_model.json" in files:
+        risk = json.loads((root / "risk_model.json").read_text())
+        if risk["extensions"]["run_id"] != manifest["run_id"]:
+            raise ValueError("risk run mismatch")
     return manifest
 
 
@@ -68,6 +82,8 @@ def run(
     out = Path(out)
     if out.exists():
         raise FileExistsError(out)
+    if not np.isfinite(capital) or capital <= 0:
+        raise ValueError("invalid capital")
     day = pd.Timestamp(asof)
     if day.tz is not None or day != day.normalize():
         raise ValueError("use an exchange date")
@@ -94,9 +110,11 @@ def run(
         "research_only": True,
     }
     data = pd.read_parquet(panel)
+    if "known_at" in data and not data.known_at.astype(str).str.contains(r"(?:Z|[+-]\d\d:?\d\d)$").all():
+        raise ValueError("explicit knowledge timezone required")
     data["date"] = pd.to_datetime(data.date)
     if "known_at" in data:
-        known = pd.to_datetime(data.known_at, utc=True, errors="raise")
+        known = pd.to_datetime(data.known_at, utc=True, errors="raise", format="mixed")
         cut = data.date.dt.tz_localize("Asia/Shanghai") + timedelta(hours=20)
         if ((data.date <= day) & (known.isna() | (known > cut))).any():
             raise ValueError("late observation")
@@ -106,6 +124,7 @@ def run(
     study = estimate(data, days)
     s = study.recent[-1]
     style = styles(study)
+    tests = evidence(study)
     state = history(study.daily)
     cal = study.calibration
     score = {
@@ -127,6 +146,34 @@ def run(
         csv("industry", study.sectors)
         csv("styles", style)
         csv("calibration", cal)
+        csv("model_validation", study.validation[1])
+        csv("forecast_pairs", study.validation[0])
+        csv("style_evidence", tests)
+        csv(
+            "weekly",
+            study.daily[["benchmark", "equal"]]
+            .groupby(study.daily.index.to_period("W-FRI"))
+            .agg(lambda x: (1 + x).prod(min_count=1) - 1),
+            True,
+        )
+        csv(
+            "daily_quality",
+            study.daily.filter(
+                items=[
+                    "n",
+                    "model_n",
+                    "coverage",
+                    "realized_weight",
+                    "fit_n",
+                    "condition",
+                    "residual_rms",
+                    "flow_n",
+                    "limit_n",
+                ]
+            ),
+            True,
+        )
+        csv("state_holdout", pd.DataFrame(state["walk_forward"]))
         csv("exposures", s.B.join(s.x[["industry", "imputed", "benchmark"]]), True)
         csv("residuals", study.residuals, True)
         dump(
@@ -135,6 +182,10 @@ def run(
                 **head,
                 "schema_version": "market_observation/0.1",
                 "coverage": s.meta,
+                "input_clock": "supplied" if "known_at" in data else "historical_reconstruction",
+                "benchmark_candidates": study.validation[1].query("book=='benchmark'").to_dict("records")
+                if len(study.validation[1])
+                else [],
                 "indicators": indicators(study),
                 "metrics": study.daily.iloc[-1].to_dict(),
                 "style": style.to_dict("records"),

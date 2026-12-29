@@ -1,5 +1,7 @@
 # 方法与接口 0.1
 
+> 本文保留 0.1 研究基线。后续开发、实际验收和现有限制见 [0.2 本地交付](LOCAL.md)。
+
 ## 数据
 
 面板为 Parquet 长表，唯一键 date、symbol。date 使用不带时区的交易日，证券代码使用字符串。所有收益、权重采用小数。每个交易日每只股票一行，非成员权重为零，保留预热历史。必需列为 r、market、industry、weight、cap、amount、turnover、pb、pe_ttm、netprofit_yoy、roe。r 为当日股票收益，market 为沪深 300 收益，每日只有一个有效取值。cap 为正市值，amount 按千元，turnover 按百分数。行业取当日生效的申万一级名称。外部输入应预先处理公告、修订和停牌。可选的 known_at 用带时区的时间戳，若晚于行日期当地 20 时则拒绝。未提供时只能做历史研究。

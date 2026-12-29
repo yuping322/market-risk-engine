@@ -119,6 +119,18 @@ def diagnose(s, w, F, D, shocks, capital):
         }
     # Source amount is in CNY thousands. Use a configurable book size and 10% participation.
     days = (w * capital) / (s.x.adv20.where(s.x.adv20 > 0) * 1000 * 0.1)
+    liquidation = []
+    for multiplier in (1.0, 0.5, 0.25):
+        capacity = s.x.adv20.where(s.x.adv20 > 0, 0) * 1000 * 0.1 * multiplier
+        for horizon in [1, 3, 5, 10]:
+            left = (w * capital - horizon * capacity).clip(lower=0)
+            liquidation.append(
+                {
+                    "volume_fraction": multiplier,
+                    "sessions": horizon,
+                    "unliquidated_weight": float(left.sum() / capital),
+                }
+            )
     notes = []
     if w.max() > 0.1:
         notes.append("单股权重超过 10%")
@@ -150,6 +162,8 @@ def diagnose(s, w, F, D, shocks, capital):
         "max_exit_days": days.max(),
         "stress": stress,
         "alerts": notes,
+        "liquidation": liquidation,
+        "max_active_issuers": security.active_var_contribution.abs().nlargest(5).index.tolist(),
     }, security
 
 
@@ -176,6 +190,10 @@ def portfolios(study, holdings=None, custom=None, capital=1e7):
     stocks = []
     for name, w in books.items():
         info, sec = diagnose(now, w, F, D, shocks, capital)
+        for key, shock in shocks.items():
+            sec["active_" + key] = (
+                now.B @ pd.Series(shock).reindex(now.B.columns, fill_value=0)
+            ) * sec.active
         stocks.append(sec.assign(book=name))
         records = []
         for a, b in reversed(list(zip(slices, slices[1:]))):

@@ -3,6 +3,8 @@ import json
 import sys
 from .release import verify, run, compare
 from .source import prepare
+from .ledger import reconcile, expand
+from .ops import status, daily, recover, backfill, assemble, ingest_ready
 
 
 def main():
@@ -22,12 +24,39 @@ def main():
     d = sub.add_parser("compare", help="比较两次发布")
     d.add_argument("old")
     d.add_argument("new")
+    commands = {"prepare": prepare, "run": run, "verify": verify, "compare": compare}
+
+    def command(name, func, helptext, fields):
+        commands[name] = func
+        parser = sub.add_parser(name, help=helptext)
+        for key in fields.split():
+            parser.add_argument("--" + key, required=True, type=int if key == "count" else str)
+        return parser
+
+    a = command("assemble", assemble, "按公布与到达双时点合并修订记录", "panel output")
+    a.add_argument("--append")
+    a = command("reconcile", reconcile, "现金、成交、持仓与净值独立对账", "root out")
+    a.add_argument("--tolerance", type=float, default=0.01)
+    a.add_argument("--fee-bps", type=float)
+    command("expand", expand, "按披露时点穿透 ETF 并保留未知权重", "positions components output")
+    a = command("daily", daily, "本地幂等日更", "panel store asof")
+    for name in ["positions", "theme", "scenarios"]:
+        a.add_argument("--" + name)
+    a.add_argument("--days", type=int, default=120)
+    a.add_argument("--min-coverage", type=float, default=0.95)
+    a = command("backfill", backfill, "逐交易日回补与重放", "panel store end count")
+    a.add_argument("--days", type=int, default=120)
+    a = command("status", status, "检查当前版本、时效与完整性", "store")
+    a.add_argument("--expected")
+    command("recover", recover, "切换至已验证的历史版本", "store key")
+    a = command("ready", ingest_ready, "按封存回执运行本地日更", "inbox store expected")
+    a.add_argument("--days", type=int, default=120)
     args = vars(p.parse_args())
     task = args.pop("task")
     try:
-        obj = {"prepare": prepare, "run": run, "verify": verify, "compare": compare}[task](**args)
+        obj = commands[task](**args)
     except (ValueError, KeyError, OSError) as exc:
         print(f"ERROR {type(exc).__name__} {exc}", file=sys.stderr)
         return 1
     print(json.dumps(obj, ensure_ascii=False, indent=2))
-    return 2 if obj.get("status") == "partial" and task == "run" else 0
+    return 2 if obj.get("status") in {"partial", "fail", "stale"} else 0

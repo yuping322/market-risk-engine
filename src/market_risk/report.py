@@ -120,9 +120,10 @@ def render(study, styles, state, books, header, calibration, theme, errors):
         + "".join(f"<section>{title}<b>{v}</b></section>" for title, v in tiles)
         + "</div>"
     )
+    doc.append(navigator(study))
     heading(1, "风格证据")
     doc.append(
-        "<p>下表统一按高减低，分组取两端各 10%。行业内按有效行业等权。纯收益对应一单位模型暴露。多日为日均值，方向冲突按近 5 日判断。</p>"
+        "<p>下表统一按高减低，分组取两端各 10%。行业内按有效行业等权。纯收益对应一单位模型暴露。多日为日均值，方向冲突按近 5 日判断。红利在分位边界遇到并列时按比例分摊。</p>"
     )
     add(
         [
@@ -249,6 +250,18 @@ def render(study, styles, state, books, header, calibration, theme, errors):
     doc.append(
         f"<p>前一日风险预测与次日完整基准收益配对 {calibration['n']} 次。标准化收益均方根 {fmt(calibration['rms'])}，参考值 1。该统计不证明未来表现。</p>"
     )
+    grid = study.validation[1]
+    if not grid.empty:
+        doc.append(
+            "<p>相同股票池的逐日预测。均方根接近 1 表示波动尺度较匹配。QLIKE 为方差预测损失，同一组日期内越低越好。</p>"
+        )
+        add(
+            ["候选模型", "完整基准日", "均方根", "超过两倍比例", "QLIKE"],
+            (
+                [v.model, v.n, fmt(v.rms), pct(v.tail2), fmt(v.qlike)]
+                for v in grid[grid.book == "benchmark"].itertuples()
+            ),
+        )
     heading(6, "组合穿透与压力")
     if books:
         label = "规则生成的示例权重" if books["synthetic_weights"] else "导入权重"
@@ -312,7 +325,35 @@ def render(study, styles, state, books, header, calibration, theme, errors):
             )
     else:
         doc.append("<p>未生成组合结果。</p>")
+    if books:
+        add(
+            ["组合", "成交量假设", "1 日未变现", "3 日", "5 日", "10 日"],
+            (
+                [
+                    key,
+                    f"{mult:.0%}",
+                    *[
+                        pct(r["unliquidated_weight"])
+                        for r in val["liquidation"]
+                        if r["volume_fraction"] == mult
+                    ],
+                ]
+                for key, val in books["books"].items()
+                for mult in [1.0, 0.5, 0.25]
+            ),
+        )
     heading(7, "数据与限制")
+    if "financing" in d:
+        doc.append(
+            f"<p>滞后一日融资余额合计 {fmt(d.financing / 1e8)} 亿元，来源行数 {fmt(d.financing_sources)}。五日变化 {pct(d.financing_5d)}。沪深 300 隐含波动指标 {fmt(d.get('qvix_300'))}。</p>"
+        )
+    missing = [
+        LABELS.get(key, key)
+        for key in ("dividend", "analyst", "flow", "pattern")
+        if pd.isna(d.get("spread_" + key))
+    ]
+    if missing:
+        doc.append("<p>末日缺失或无法分组　" + "、".join(missing) + "</p>")
     doc.append(
         "<p>缺失的财务风格按行业中位数及截面均值依次处理。无观测显示为 —。本地历史快照无法证明实际获取时刻，严禁提交交易。</p>"
     )
@@ -325,3 +366,42 @@ def render(study, styles, state, books, header, calibration, theme, errors):
         doc.append("<p>" + escape(str(msg)) + "</p>")
     doc.append('<p class="mute">运行编号 ' + escape(header["run_id"]) + "</p></body></html>")
     return "".join(doc)
+
+
+def navigator(study):
+    """Self-contained history viewer, all controls work with file:// URLs."""
+    cols = ["benchmark", "equal", "low_beta", "small_minus_big", "breadth", "state", "rotation"]
+    frame = study.daily[cols].copy()
+    frame.insert(0, "date", frame.index.strftime("%Y-%m-%d"))
+    data = frame.to_json(orient="values", force_ascii=False).replace("<", "\\u003c")
+    return (
+        """<section><div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+    <label>历史曲线　<select id="series">
+    <option value="1">覆盖基准 · 累计收益</option><option value="2">等权 · 累计收益</option>
+    <option value="3">低减高 Beta · 日收益差</option><option value="4">小减大 · 日收益差</option>
+    <option value="5">上涨比例</option></select></label>
+    <output id="point" aria-live="polite"></output></div>
+    <svg id="history" role="img" aria-label="历史行情与选定日" viewBox="0 0 840 154" style="width:100%;display:block"></svg>
+    <input type="range" aria-label="查看历史日" id="day" min="0" style="width:100%;accent-color:#19655f">
+    <div id="detail"></div><div class="mute">选择日期仅更新本图和图内指标。下方报表保留截止日口径。</div></section>
+    <script>(()=>{const rows="""
+        + data
+        + """;
+    const el=k=>document.getElementById(k), sel=el('series'), range=el('day'), svg=el('history');
+    range.max=rows.length-1;range.value=range.max;
+    const pct=n=>n==null?'—':(100*n).toFixed(2)+'%';
+    function draw(){
+      const k=Number(sel.value),j=Number(range.value);let acc=1;
+      const vals=rows.map(r=>r[k]==null?null:k>2?r[k]:(acc*=1+r[k])-1);
+      const high=Math.max(.00001,...vals),low=Math.min(0,...vals);
+      const x=i=>64+758*i/Math.max(1,rows.length-1),y=v=>12+122*(high-v)/(high-low);
+      const curve=vals.map((v,i)=>v==null?'':((!i||vals[i-1]==null)?'M':'L')+x(i)+' '+y(v)).join(' ');
+      svg.innerHTML=[high,low,0].filter((n,i,a)=>a.indexOf(n)===i && (i<2||Math.min(y(low)-y(0),y(0)-y(high))>16)).map(v=>
+        '<path d="M64 '+y(v)+' h758" stroke="#d3dcd7"/><text x="1" y="'+(y(v)+5)+'" font-size="13" fill="#45626b">'+pct(v)+'</text>').join('')+
+        '<path d="'+curve+'" stroke="#167563" stroke-width="2" fill="none"/><path d="M'+x(j)+' 8 v132" stroke="#995120" stroke-dasharray="4 3"/>'+
+        (vals[j]==null?'':'<circle cx="'+x(j)+'" cy="'+y(vals[j])+'" r="4" fill="#995120"/>');
+      const r=rows[j];el('point').textContent=r[0]+'　'+pct(vals[j]);
+      el('detail').textContent=r[6]+' · '+r[7]+'　当日基准 '+pct(r[1])+'　低减高 Beta '+pct(r[3])+'　小减大 '+pct(r[4]);
+    }
+    range.oninput=sel.onchange=draw;draw()})();</script>"""
+    )

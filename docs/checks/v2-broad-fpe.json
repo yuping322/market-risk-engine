@@ -1,0 +1,28 @@
+{
+  "status": "PASS",
+  "scope": "FPE risk provider and temporal checks",
+  "runtime": {
+    "python": "3.12.12",
+    "fpe": "0.1.0",
+    "quant_core": "1.0.2",
+    "numpy": "2.5.2"
+  },
+  "reader": "fpe.live.providers.risk_factor",
+  "reader_sha256": "ec25309f14fcfc05a2ae4c9cfc89c83d0182c4d4bcbf4b13b3bb3d58c9a915a3",
+  "snapshot_sha256": "397ce2c900875061d002233a98b19f34cc8db1724fa2a5c339b72639b5430770",
+  "schema": "risk_model/2.0",
+  "symbols": 5112,
+  "factors": 42,
+  "coverage": 1.0,
+  "checks": {
+    "schema_preserved": true,
+    "same_file": true,
+    "times_preserved": true,
+    "expiry_preserved": true,
+    "accepted_at_publication": true,
+    "rejects_late_data": true,
+    "rejects_future_as_of": true,
+    "blocks_after_expiry": true,
+    "benchmark_preserved": true
+  }
+}

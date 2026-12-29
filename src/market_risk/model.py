@@ -90,6 +90,22 @@ def features(data):
         if key not in x:
             x[key] = np.nan
 
+    for key in EXTRAS + [
+        "amount",
+        "pb",
+        "pe_ttm",
+        "roe",
+        "cap",
+        "turnover",
+        "netprofit_yoy",
+        "close",
+        "open",
+        "high",
+        "low",
+    ]:
+        if key in x:
+            x[key] = pd.to_numeric(x[key], errors="raise").astype(float)
+
     def mat(key):
         return x[key].unstack()
 
@@ -148,7 +164,7 @@ def snapshot(day, raw):
     if len(x) < 40 or mass < 0.9 or not 0.98 <= raw.weight.sum() <= 1.02:
         raise ValueError(f"{day} insufficient pool or benchmark mass {mass:.4f}")
     names = [s for s in STYLES + EXTRAS if s not in ("non_linear_size", "defense")]
-    z = standard(x[names])
+    z = standard(x[names].astype(float))
     size = z["size"]
     cube = size**3
     nl = cube - cube.mean() - size * (size @ cube) / (size @ size)

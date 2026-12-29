@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 from datetime import timedelta
 import pandas as pd
+from .enrich import dividends, macro
 
 
 def _daily(path, cols, dates):
@@ -73,6 +74,7 @@ def prepare(root, output, start, end, universe="csi1000"):
         q["r"] = q.pop("pct_change") / 100
         q["symbol"] = sym
         q["market"] = market
+        q["dividend"] = dividends(base / "dividend" / name, dates, q.close)
         basics = _daily(base / "daily_basic" / name, ["total_mv", "pe_ttm", "pb", "turnover_rate_f"], dates)
         q = q.join(basics.rename(columns={"total_mv": "cap", "turnover_rate_f": "turnover"}))
         q = q.join(financial(base / "fina_indicator" / name, dates))
@@ -101,6 +103,7 @@ def prepare(root, output, start, end, universe="csi1000"):
         rates.index = pd.to_datetime(rates.trade_date.astype(str))
         # Do not assume availability on observation day.
         panel["shibor_1w"] = panel.date.map(rates["1w"].reindex(dates).shift(1))
+    panel = macro(panel, root, dates)
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.exists() or output.with_suffix(".source.json").exists():

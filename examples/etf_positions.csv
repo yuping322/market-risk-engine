@@ -1,0 +1,4 @@
+date,book,symbol,kind,weight
+2026-06-10,sample,DEMO_FUND,fund,0.5
+2026-06-10,sample,TEST001,stock,0.4
+2026-06-10,sample,CNY,cash,0.1

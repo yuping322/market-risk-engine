@@ -1,0 +1,22 @@
+﻿原维度,原名称数,当前输出,迁移状态,定义与限制
+BetaRisk,1,low_beta / beta_pool60,重估,沪深300/252日与池内60日对照，旧条件部分保留
+SMB,3,small_minus_big,重估,负向规模分组与纯规模收益分开
+Trend,14,momentum,重估,回看252日剔除最近20日
+ReversalShort,4,reversal,重估,20日负对数收益
+Defense,11,defense,重估,低Beta、低残波、高盈利能力
+VolatilityRisk,6,residual_volatility,重估,单市场回归残差波动
+Liquidity,7,liquidity_barra,重估,20日换手对数
+Sector,28,industry.csv,重建,生效区间行业、宽度与排名
+Dividend,1,dividend,实测部分样本,除息过去365天，边界并列按比例拆分
+Growth,8,growth,重估,净利润同比，日期严格早于当日
+CashFlow,5,cashflow,代理,经营现金流与利润比
+Leverage,7,leverage,代理,资产负债率
+Efficiency,5,efficiency,代理,总资产周转
+Flow,13,flow,重估,资金净流入按成交额归一，流入原值另报
+Theme,15,themes.csv,合成测试,需每日题材成分，拒绝用静态名单倒填
+VolumePrice,2,intraday,代理,开盘至收盘收益
+Pattern,3,pattern,代理,日内收盘位置
+Alpha,7,momentum,合并,旧价格强度与趋势合并，避免重复计票
+MacroLink,2,shibor_1w / gold,部分,SHIBOR滞后，黄金缺原始历史
+Macro,0,financing / qvix_300 / if_basis / credit_spread,部分,融资与期权输入已测试，信用数据需补
+Analyst,0,analyst,接口,预期 EPS，缺真实带披露历史

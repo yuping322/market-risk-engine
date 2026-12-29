@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 from .model import features, snapshot, fit, covariance
+from .validation import candidates, evaluate_day, summarize
 from .market import observe, regimes, rotation
 
 
@@ -19,6 +20,7 @@ class Study:
     risk: tuple | None
     issues: list
     returns: pd.DataFrame
+    validation: tuple
 
 
 def estimate(data, days=180):
@@ -28,6 +30,8 @@ def estimate(data, days=180):
         raise ValueError("need 252 warmup sessions plus analysis days")
     recent = deque(maxlen=21)
     market, fac, res, industries, issues, cal = [], {}, {}, [], [], []
+    validation = []
+    factors, residuals = pd.DataFrame(), pd.DataFrame()
     prior = None
     risk = None
     for day in dates[-days - 1 :]:
@@ -43,6 +47,11 @@ def estimate(data, days=180):
                 obs.update(quality)
                 if risk is not None:
                     F, D, _ = risk
+                    try:
+                        predicted = candidates(prior, F, D, factors, residuals)
+                        validation.extend(evaluate_day(prior, raw.r, predicted, day))
+                    except (ValueError, np.linalg.LinAlgError) as err:
+                        issues.append({"date": str(day.date()), "candidate": str(err)})
                     # Do not use today's return when forecasting today's risk.
                     w = prior.x.benchmark
                     if w.reindex(u.index).sum() > 0.999999:
@@ -81,6 +90,7 @@ def estimate(data, days=180):
         risk,
         issues,
         ret,
+        summarize(validation),
     )
 
 

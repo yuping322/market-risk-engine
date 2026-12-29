@@ -17,6 +17,22 @@ def tails(x, y):
     return float(y[o[-n:]].mean() - y[o[:n]].mean())
 
 
+def fractional_spread(x, y):
+    """Use a common fractional weight for all dividend names tied at a boundary."""
+    good = np.isfinite(x) & np.isfinite(y)
+    x, y = x[good], y[good]
+    m = len(x) // 10
+    if m == 0 or np.ptp(x) == 0:
+        return np.nan
+
+    def side(score):
+        cutoff = np.partition(score, m - 1)[m - 1]
+        below = score < cutoff
+        return (y[below].sum() + (m - below.sum()) * y[score == cutoff].mean()) / m
+
+    return float(side(-x) - side(x))
+
+
 def observe(prev, raw):
     # Use yesterday's membership for realized returns including rebalance dates.
     y = raw.r.reindex(prev.x.index)
@@ -66,10 +82,24 @@ def observe(prev, raw):
         pb_median=today.pb.median(),
         pe_positive=today.pe_ttm.where(today.pe_ttm > 0).median(),
     )
+    for field in [
+        "financing",
+        "financing_sources",
+        "qvix_300",
+        "pcr_300etf",
+        "if_basis",
+        "gold",
+        "credit_spread",
+    ]:
+        if field in today:
+            if today[field].nunique() > 1:
+                raise ValueError("inconsistent macro " + field)
+            info[field] = today[field].mean()
     Y = y.to_numpy()
     for name in STYLES + EXTRAS:
         z = (prev.B if name in STYLES else x).loc[y.index, name].to_numpy(float)
-        info["spread_" + name] = tails(z, Y)
+        info["spread_" + name] = fractional_spread(z, Y) if name == "dividend" else tails(z, Y)
+        info["count_" + name] = int(np.isfinite(z).sum())
         if name in STYLES:
             inner = np.array([tails(z[g], Y[g]) for g in groups.values() if len(g) >= 10])
             valid = inner[np.isfinite(inner)]
@@ -131,6 +161,11 @@ def regimes(frame):
     df["duration"] = df.groupby(df.state.ne(df.state.shift()).cumsum()).cumcount() + 1
     df["vol20"] = df.benchmark.rolling(20).std()
     df["trend20"] = np.expm1(np.log1p(df.benchmark).rolling(20).sum())
+    if "financing" in df and "financing_sources" in df:
+        base = df.financing.shift(5)
+        df["financing_5d"] = (df.financing / base - 1).where(
+            df.financing_sources == df.financing_sources.shift(5)
+        )
     return df
 
 
