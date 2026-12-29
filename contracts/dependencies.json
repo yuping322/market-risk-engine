@@ -1,8 +1,8 @@
 {
   "quant-core": {
     "role": "runtime",
-    "revision": "6dbe3f677045c0a8dec0e05a2ebc2a66fc53ce0f",
-    "contract": "1.0.2",
+    "revision": "20244b48b6d54d43bb3f12a463eb6af726a792f8",
+    "contract": "2.0.0",
     "paths": [
       "src/quant_core/",
       "pyproject.toml",
@@ -14,7 +14,7 @@
     "probe": "python -m tools.compatibility",
     "evidence": "docs/DEPENDENCIES.md",
     "candidates": {
-      "2.0.0": "20244b48b6d54d43bb3f12a463eb6af726a792f8",
+      "1.0.2": "6dbe3f677045c0a8dec0e05a2ebc2a66fc53ce0f",
       "3.0.0a1": "193f117f809245f9b663a14a931f2237daef8295"
     }
   },

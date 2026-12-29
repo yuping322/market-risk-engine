@@ -28,7 +28,7 @@ flowchart TD
 
 | 项目或设施 | 当前关系和证据 | 对方更新造成的影响 |
 |---|---|---|
-| [quant-core](https://github.com/yuping322/quant-core/tree/6dbe3f677045c0a8dec0e05a2ebc2a66fc53ce0f) | 引擎的直接 Python 依赖。[模型](../src/market_risk/model.py)、[验证](../src/market_risk/validation.py)、[组合](../src/market_risk/books.py) 使用 EWMA、协方差调整、半正定投影和情景函数。固定至 1.0.2 的完整提交号 | 对方 main 变化不会升级锁定的源码。升级时需要验证数值、缺失值、轴顺序、异常语义和依赖范围 |
+| [quant-core](https://github.com/yuping322/quant-core/tree/20244b48b6d54d43bb3f12a463eb6af726a792f8) | 引擎的直接 Python 依赖。[模型](../src/market_risk/model.py)、[验证](../src/market_risk/validation.py)、[组合](../src/market_risk/books.py) 使用 EWMA、协方差调整、半正定投影和情景函数。固定至 2.0.0 的完整提交号 | 对方 main 变化不会升级锁定的源码。升级时需要验证数值、缺失值、轴顺序、异常语义和依赖范围 |
 | [quant-data-platform](https://github.com/yuping322/quant-data-platform/tree/6796db5548708d3ba62dc0a24d78b2a8dae7c029) | FullA 的数据和物理存储协议上游。[云任务](../tools/fulla.py) 直接读快照、分区和校验信息。[本地导出](../tools/qdata_panel.py) 才调用 qdata 客户端 | 上游发布新快照，下次任务就可能读到。字段含义和单位即便没有改名也会改变研究结果。升级客户端无法自动修复直接读分区的兼容问题 |
 | QSearch | [本地准备](../src/market_risk/source.py)、[扩展输入](../src/market_risk/enrich.py) 使用其历史数据文件，可换为符合面板协议的输入 | 目录、列、单位、历史修订变化会影响重新生成的回放。日常云端不依赖其 Python 包。它也可作为研究消费端 |
 | 腾讯指数、GitHub Actions | [公开简报](../tools/brief.py) 用标准库查询两条腾讯地址。两个地址仍属于同一数据源。调度入口见[日报任务](../.github/workflows/daily-market.yml) | 行情格式、限流、延迟会影响公开报告。发布与 Drive 任务分开执行。公开指数简报不会写风险指针 |
@@ -53,7 +53,7 @@ flowchart TD
 
 | 对照 | 实际结果 | 决策 |
 |---|---|---|
-| quant-core 1.0.2 · `6dbe3f6`、[2.0.0 · 20244b4](https://github.com/yuping322/quant-core/commit/20244b48b6d54d43bb3f12a463eb6af726a792f8)、[3.0.0a1 · 193f117](https://github.com/yuping322/quant-core/commit/193f117f809245f9b663a14a931f2237daef8295) | 在独立源码路径加载三版，同一套 42 个测试在三个环境中分别通过。同一份截至 2026-06-10 的中证 1000 面板，180 个研究日，三版均为 ok，清单中 16 个产物的 SHA-256 逐项一致 | 继续锁定 1.0.2。2.0.0 可进入更广泛的候选测试，3.x 预发布版只跟踪。此结果没有覆盖安装升级、全市场极端行情和全部函数 |
+| quant-core 1.0.2 · `6dbe3f6`、[2.0.0 · 20244b4](https://github.com/yuping322/quant-core/commit/20244b48b6d54d43bb3f12a463eb6af726a792f8)、[3.0.0a1 · 193f117](https://github.com/yuping322/quant-core/commit/193f117f809245f9b663a14a931f2237daef8295) | 在独立源码路径加载三版，同一套 42 个测试在三个环境中分别通过。同一份截至 2026-06-10 的中证 1000 面板，180 个研究日，三版均为 ok，清单中 16 个产物的 SHA-256 逐项一致 | 本次切换到 2.0.0，保留 1.0.2 同输入回放，3.x 预发布版只跟踪。此结果没有覆盖安装升级、全市场极端行情和全部函数 |
 | QData [06e0b03 → 6796db5](https://github.com/yuping322/quant-data-platform/compare/06e0b038b8e846bce06805a1f28e902a986fc007...6796db5548708d3ba62dc0a24d78b2a8dae7c029) | 新版修改查询过滤字段缺失时的行为。[本地重建样本](checks/v2-qdata.json)经两版官方客户端导出，126,965 行、29 列逐值、列类型及 Parquet 摘要相同。两版在 Pandas 3.1.2 的独立数据平台环境均触发换手率回退类型警告 | 这条导出路径没有使用本次变化的业务过滤器。另补缺字段反例和显式数值转换。正式引擎仍使用 Pandas 2.x |
 | 同名 FPE 0.1.0 的两个提交 | 同一份 `risk_model/2.0`，999 只股票、42 个因子。当前核查提交 `9967837` 的读取器通过 9 项检查，合成 Alpha 的 CLARABEL 求解结果为 optimal。较早工作区 `e2e3ef6` 要求 `risk_model/1.0`，明确拒绝读取 | 用提交号、读取器摘要和契约判定兼容性。拒绝只改 schema 名称。旧读取器不在 2.0 支持范围内。此测试只代表文件和数值可用 |
 | 同一笔 5% 换手率的三条输入路径 | 合成样本中，行情小数 0.05 经转换输出 5，FullA 估值回退原值 5 输出 5，通用 QData 估值回退小数 0.05 输出 0.05。参见 [FullA 转换](https://github.com/yuping322/quant-data-platform/blob/6796db5548708d3ba62dc0a24d78b2a8dae7c029/scripts/fulla_sessions.py#L226-L242)与[通用转换](https://github.com/yuping322/quant-data-platform/blob/6796db5548708d3ba62dc0a24d78b2a8dae7c029/src/qdata/providers/tushare.py#L319-L320) | 已复现适配风险。线上受影响范围待逐分区核对。按生产者、表、字段和分区指定转换，禁止靠数值大小猜测单位 |
