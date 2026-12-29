@@ -98,9 +98,12 @@ def main():
             failures = dict(getattr(lake, "pool_errors", {}))
             limited_panels = {}
             for key, (panel, _) in panels.items():
-                if getattr(lake, "short_industry_by_pool", {}).get(key, lake.short_industry):
+                valuation_gap = getattr(lake, "panel_quality", {}).get(key, {}).get("valuation_gaps")
+                if valuation_gap or getattr(lake, "short_industry_by_pool", {}).get(
+                    key, lake.short_industry
+                ):
                     limited_panels[key] = panels[key]
-                    failures[key] = "sector_history"
+                    failures[key] = "valuation_history" if valuation_gap else "sector_history"
                     continue
                 try:
                     options = (
@@ -159,7 +162,9 @@ def main():
                     from .coverage import limited
 
                     try:
-                        md, summary = limited(limited_panels, lake.id, known, day)
+                        md, summary = limited(
+                            limited_panels, lake.id, known, day, quality=getattr(lake, "panel_quality", {})
+                        )
                         save(folder / "reports" / mode / day.replace("-", "/") / ident / "market.md", md)
                         save(
                             folder / "reports" / mode / day.replace("-", "/") / ident / "market.json",
@@ -172,7 +177,8 @@ def main():
                 observation_ok = (
                     mode != "backfill"
                     and set(limited_panels) == {"broad", "csi1000"}
-                    and failures == {"broad": "sector_history", "csi1000": "sector_history"}
+                    and set(failures) == set(limited_panels)
+                    and set(failures.values()) <= {"sector_history", "valuation_history"}
                 )
                 if not preview:
                     path = folder / "operations" / (ident + ".json")

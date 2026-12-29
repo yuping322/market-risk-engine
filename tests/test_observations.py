@@ -145,3 +145,26 @@ def test_old_fulla_writer_sources(tmp_path):
         meta.write_text(json.dumps(dict(prov, source_ids=ids)))
         with pytest.raises(ValueError, match="mixed"):
             lake.read("stock_daily")
+
+
+def test_observation_separates_missing_cap_from_index():
+    import pandas as pd
+    import numpy as np
+    from tools.coverage import observation_inputs
+
+    axis = pd.bdate_range("2024-01-01", periods=273)
+    f = pd.DataFrame(
+        dict(date=np.repeat(axis, 4000), weight=1 / 4000, r=0.01, cap=10.0, pb=2.0, pe_ttm=3.0)
+    )
+    q, basis = observation_inputs(f, "broad", dict(valuation_gaps=[str(axis[0].date())]))
+    assert basis == "市值加权" and q.weight.iloc[0] == 0 and q.weight.iloc[-1] == 1 / 4000
+    f.loc[f.index[-1], "weight"] = 0.001
+    for key in ("broad", "csi1000"):
+        q, basis = observation_inputs(f, key, dict(valuation_gaps=[str(axis[-1].date())]))
+        assert q.cap.iloc[-4000:].isna().all() and q.pb.iloc[-4000:].isna().all()
+        if key == "broad":
+            assert "等权" in basis and q.weight.nunique() == 1
+        else:
+            assert "成分" in basis and q.weight.iloc[-1] == 0.001
+    with pytest.raises(ValueError, match="price window"):
+        observation_inputs(f.iloc[:-1], "broad", dict(valuation_gaps=[str(axis[-1].date())]))

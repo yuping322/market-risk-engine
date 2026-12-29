@@ -239,9 +239,11 @@ class Lake:
                 q = normalize(tables, "000300.SH", 100, source="fulla")
                 if sorted(q.date.drop_duplicates().dt.strftime("%Y-%m-%d")) != sessions[1:]:
                     raise ValueError("incomplete daily coverage")
-                if with_index and q.groupby("date").cap.count().tail(self.analysis_days + 1).min() < 4000:
-                    raise ValueError("partial FullA valuations")
                 quality = coverage(q, self.analysis_days)
+                if with_index:
+                    counts = q.cap.gt(0).groupby(q.date).sum().tail(self.analysis_days + 1)
+                    quality["valuation_gaps"] = [str(day.date()) for day in counts.index[counts.lt(4000)]]
+                    quality["min_valuation_count"] = int(counts.min())
                 quality.update(
                     snapshot=self.id,
                     created=self.created.isoformat(),
