@@ -1,8 +1,14 @@
 # market-risk-engine
 
-A 股市场风格与组合风险分析 · 0.2.0 离线研究版
+A 股市场风格与组合风险分析 · 0.3.0
 
-用一组逐日股票暴露解释市场、持仓损益与风险。支持无持仓研究，单独发布市场、风险和组合文件。数字为小数收益，时间为上海时区。历史获取时间使用模拟假设，文件只能用于隔离研究。没有账户连接、订单、定时任务和调仓权限。
+**[查看最新日报](https://github.com/yuping322/market-risk-engine/blob/reports/latest/market.md)** · [日报归档](https://github.com/yuping322/market-risk-engine/tree/reports/daily) · [周报](https://github.com/yuping322/market-risk-engine/tree/reports/weekly) · [月报](https://github.com/yuping322/market-risk-engine/tree/reports/monthly) · [运行状态](https://github.com/yuping322/market-risk-engine/blob/reports/latest/status.json) · [Actions](https://github.com/yuping322/market-risk-engine/actions)
+
+[云端运行与下游接入手册](docs/CLOUD.md) · [只读客户端](src/market_risk_client) · [验收测试](tests/test_cloud.py)
+
+每日收盘后自动运行，次日早上复查。未配置 Drive 时发布公开指数简报。配置 RCLONE_CONF 后读取 FullA 固定快照，分别研究全市场与中证 1000。只有 verified 日报可向 Drive 发布最新研究版本。行业历史不足会单独标注，绝不以当前分类倒填历史。
+
+用一组逐日股票暴露解释市场、持仓损益与风险。支持无持仓研究，单独发布市场、风险和组合文件。数字为小数收益，时间为上海时区。历史获取时间使用模拟假设，文件只能用于隔离研究。没有账户连接、订单和调仓权限。
 
 [开发计划与验收](docs/PLAN.md) · [实际回放](docs/ACCEPTANCE.md) · [模型与接口](docs/METHODS.md) · [完整产品设计](docs/market-risk-engine.md) · [21 维迁移清单](docs/dimension-plan.csv) · [因子对照](docs/factor-inputs.csv)
 

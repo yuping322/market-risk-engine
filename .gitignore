@@ -9,3 +9,9 @@ local/
 runs/
 *.parquet
 .DS_Store
+
+reports/
+rclone.conf
+.env
+.env.*
+*.pem

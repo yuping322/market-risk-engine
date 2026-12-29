@@ -80,6 +80,7 @@ jobs:
       - name: Retain last good release on error
         if: failure() && inputs.mode == 'daily' && !inputs.preview
         run: |
+          if [[ -f local/summary/partial.json ]]; then exit 0; fi
           python -c "import json,os,datetime; from tools.brief import save; save('reports/latest/status.json', dict(status='failed', checked_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),run=os.environ['GITHUB_RUN_ID'],research_only=True))"
       - name: Publish report branch
         if: always() && !cancelled() && !inputs.preview && inputs.mode != 'backfill'

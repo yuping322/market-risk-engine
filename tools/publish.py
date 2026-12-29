@@ -161,7 +161,10 @@ def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, r
         }
         html = stage / "reports" / mode / dated / release_id / (key + ".html")
         html.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source / "report.html", html)
+        contents = (source / "report.html").read_text()
+        if mode != "backfill":
+            contents = contents.replace("历史回放　/", "收盘研究　/")
+        html.write_text(contents)
         if render_pdf:
             subprocess.run(
                 [

@@ -70,6 +70,21 @@ def main():
         with tempfile.TemporaryDirectory(dir="local") as temp:
             work = Path(temp)
             panels = lake.panels(closed[: closed.index(day) + 1], work)
+            ident = f"{mode}-{day}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+            if lake.short_industry and mode != "backfill":
+                from .coverage import limited
+
+                md, data = limited(panels, lake.id, datetime.now(TZ), day)
+                print(md)
+                save(Path("local/summary") / (day + ".md"), md)
+                if not preview:
+                    folder = work / "partial"
+                    save(folder / "reports" / mode / day.replace("-", "/") / ident / "market.md", md)
+                    save(folder / "operations" / (ident + ".json"), data)
+                    transfer(store, folder)
+                    post(root, md, data, mode)
+                    save(Path("local/summary/partial.json"), data)
+                raise ValueError("partial observation only: insufficient sector history")
             runs = {}
             for key, (panel, _) in panels.items():
                 runs[key] = work / key
@@ -80,7 +95,6 @@ def main():
                 if mode != "backfill"
                 else None
             )
-            ident = f"{mode}-{day}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
             stage = work / "out"
             item, md, data = bundle(
                 runs, stage, mode, lake.id, known, deadline, ident, revision, render_pdf=True

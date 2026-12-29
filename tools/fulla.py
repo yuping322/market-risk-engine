@@ -12,7 +12,7 @@ FIELDS = {
     "stock_daily": "date symbol adjust change_pct amount turnover_rate open close high low pre_close",
     "stock_valuation": "date symbol pub_date market_cap pb_ratio pe_ttm dv_ttm turnover_ratio",
     "industry": "symbol fetch_date industry_l1",
-    "fina_indicator": "symbol pub_date report_date roe netprofit_yoy assets_turn debt_to_assets ocf_to_profit",
+    "fina_indicator": "symbol pub_date report_date roe netprofit_yoy assets_turn assets_turnover debt_to_assets ocf_to_profit",
     "index_daily": "date index_code close",
     "index_weight": "date index_code symbol weight",
     "money_flow": "date symbol net_inflow",
@@ -105,6 +105,8 @@ class Lake:
                     .str.upper()
                     .str.replace(r"^(SH|SZ)\.(\d{6})$", r"\2.\1", regex=True)
                 )
+            if name == "fina_indicator" and "assets_turnover" in frame and "assets_turn" not in frame:
+                frame = frame.rename(columns={"assets_turnover": "assets_turn"})
             tables[name] = frame
         stock = tables["stock_daily"]
         if "change_pct" not in stock or stock.change_pct.isna().any():
@@ -116,6 +118,7 @@ class Lake:
         if not stock.date.dt.strftime("%Y-%m-%d").isin(sessions).all():
             raise ValueError("unexpected market sessions")
         weights = tables.pop("index_weight", None)
+        self.short_industry = False
         result = {}
         for key in ["broad", "csi1000"] if with_index else ["broad"]:
             if key == "csi1000":
@@ -125,8 +128,10 @@ class Lake:
                 raise ValueError("incomplete daily coverage")
             if with_index and q.groupby("date").cap.count().tail(181).min() < 4000:
                 raise ValueError("partial FullA valuations")
-            if q[q.weight > 0].groupby("date").industry.count().tail(181).min() < 40:
-                raise ValueError("industry history too short for point-in-time analysis")
+            subset = q[q.weight > 0]
+            sector = subset.weight.where(subset.industry.notna(), 0).groupby(subset.date).sum().tail(181)
+            if len(sector) < 181 or sector.min() < 0.90:
+                self.short_industry = True
             target = folder / (key + ".parquet")
             q.to_parquet(target, index=False, compression="zstd")
             result[key] = (target, sha(target))

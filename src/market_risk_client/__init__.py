@@ -54,9 +54,21 @@ class Store:
             if missing and not p.exists():
                 return None
             return p.read_bytes()
+        if missing:
+            listing = subprocess.run(
+                ["rclone", "lsf", self.root, "--files-only", "--max-depth", "1"],
+                capture_output=True,
+                text=True,
+            )
+            if listing.returncode == 3:
+                return None
+            listing.check_returncode()
+            count = listing.stdout.splitlines().count(key)
+            if count == 0:
+                return None
+            if count != 1:
+                raise ValueError("duplicate pointer")
         result = subprocess.run(["rclone", "cat", p], capture_output=True)
-        if missing and result.returncode in (3, 4):
-            return None
         result.check_returncode()
         return result.stdout
 

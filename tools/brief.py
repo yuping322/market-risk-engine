@@ -36,6 +36,15 @@ def post(root, md, data, period="daily"):
         "weekly": day.strftime("%G-W%V"),
         "monthly": day.strftime("%Y-%m"),
     }[period]
+    prior = root / "latest/market.json"
+    if period == "daily" and prior.exists():
+        previous = json.loads(prior.read_text())
+        if previous["day"] > data["day"] or (
+            previous["day"] == data["day"]
+            and previous["status"] == "verified"
+            and data["status"] != "verified"
+        ):
+            raise ValueError("cannot replace newer report")
     save(root / period / (suffix + ".md"), md)
     if period != "daily":
         save(root / "latest" / (period + ".md"), md)
@@ -106,6 +115,14 @@ def brief(root, period="daily"):
         last = json.loads(prior.read_text())
         if last["day"] > day or (last["day"] == day and last["status"] == "verified"):
             raise ValueError("refuse to overwrite a newer or verified report")
+        if (
+            period == "daily"
+            and last["day"] == day
+            and last.get("indices") == rows
+            and json.loads((Path(root) / "latest/status.json").read_text())["status"] == "index_only"
+        ):
+            print((Path(root) / "latest/market.md").read_text())
+            return
     delta = rows["sh000852"]["1"] - rows["sh000300"]["1"]
     label = {"daily": "收盘简报", "weekly": "周度回顾", "monthly": "月度回顾"}[period]
     lines = [
