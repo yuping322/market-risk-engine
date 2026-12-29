@@ -7,6 +7,7 @@ import os
 import json
 import statistics
 import math
+from http.client import HTTPException
 from urllib.request import urlopen
 from concurrent.futures import ThreadPoolExecutor
 
@@ -57,14 +58,17 @@ def post(root, md, data, period="daily"):
         root / "latest/status.json",
         {k: data[k] for k in ("day", "status", "source", "checked_at", "research_only")},
     )
-    save(
-        root / "README.md",
+    save(root / "README.md", home(md))
+
+
+def home(md):
+    return (
         "[按日期找日报](daily/README.md) · [周报](weekly) · [月报](monthly) · [运行状态](latest/status.json) · [机器摘要](latest/market.json)\n\n"
-        + md,
+        + md
     )
 
 
-def fetch(code):
+def fetch(code, *, window=None, required=frozenset()):
     urls = [
         "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get",
         "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
@@ -75,22 +79,48 @@ def fetch(code):
                 data = json.load(response)["data"][code]
             rows = data.get("day") or data["qfqday"]
             prices = {date.fromisoformat(x[0]): float(x[2]) for x in rows}
-            if len(prices) == len(rows) and all(p > 0 and math.isfinite(p) for p in prices.values()):
-                return prices
-        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+            if (
+                not prices
+                or len(prices) != len(rows)
+                or not all(p > 0 and math.isfinite(p) for p in prices.values())
+            ):
+                continue
+            # Global indices use their own local calendar. Only a domestic bulletin
+            # supplies a window and the benchmark's 61 required close dates.
+            if window:
+                cutoff, expected = window
+                days = [d for d in prices if d <= cutoff]
+                if len(days) < 61 or max(days).isoformat() != expected or not prices.keys() >= required:
+                    continue
+            return prices
+        except (
+            OSError,
+            HTTPException,
+            OverflowError,
+            ValueError,
+            KeyError,
+            TypeError,
+            IndexError,
+            AttributeError,
+        ):
             continue
     return {}
 
 
-def calculate(prices, now, expected=None):
+def session_window(now, expected):
     cutoff = now.date() if now.hour >= 16 else now.date() - timedelta(days=1)
-    axis = sorted(d for d in prices["sh000300"] if d <= cutoff)
     if not expected:
         # If the exchange calendar is unavailable, never accept a previous weekday
         # on the assumption that a missing close is a holiday.
         while cutoff.weekday() >= 5:
             cutoff -= timedelta(days=1)
         expected = cutoff.isoformat()
+    return cutoff, expected
+
+
+def calculate(prices, now, expected=None):
+    cutoff, expected = session_window(now, expected)
+    axis = sorted(d for d in prices["sh000300"] if d <= cutoff)
     if not axis or axis[-1].isoformat() != expected:
         raise ValueError("public quotes do not match completed session")
     if len(axis) < 61:
@@ -189,35 +219,7 @@ def overview(day, rows, period):
     return lines
 
 
-def brief(root, period="daily"):
-    now = datetime.now(TZ)
-    with ThreadPoolExecutor(4) as pool:
-        prices = dict(zip(CODES, pool.map(fetch, CODES)))
-    expected = os.environ.get("EXPECTED_DAY")
-    day, rows = calculate(prices, now, expected)
-    if period == "monthly" and os.environ.get("GITHUB_EVENT_NAME") == "schedule":
-        if day[:7] != now.strftime("%Y-%m") or (Path(root) / "monthly" / (day[:7] + ".md")).exists():
-            print("No new monthly index bulletin due.")
-            return
-    prior = Path(root) / "latest/market.json"
-    if prior.exists() and period == "daily":
-        last = json.loads(prior.read_text())
-        if last["day"] > day or (last["day"] == day and last["status"] == "verified"):
-            raise ValueError("refuse to overwrite a newer or verified report")
-        if (
-            period == "daily"
-            and last["day"] == day
-            and last.get("format_version") == 3
-            and last.get("indices") == rows
-            and (Path(root) / "latest/status.json").is_file()
-            and last.get("status") == "index_only"
-            and json.loads((Path(root) / "latest/status.json").read_text())
-            == {k: last[k] for k in ("day", "status", "source", "checked_at", "research_only")}
-            and (Path(root) / "latest/market.md").is_file()
-            and (Path(root) / "latest/market.md").read_text().startswith("# " + day)
-        ):
-            print((Path(root) / "latest/market.md").read_text())
-            return
+def render(day, rows, now, period):
     lines = overview(day, rows, period)
     missing = [v for k, v in CODES.items() if k not in rows]
     if missing:
@@ -226,7 +228,97 @@ def brief(root, period="daily"):
         "",
         f"来源为腾讯行情日线，上海时间 {now:%Y-%m-%d %H:%M} 查询。表中日期已按应到收盘日核对。",
     ]
-    md = "\n".join(lines)
+    return "\n".join(lines)
+
+
+def read_public(root, now, expected=None, *, latest_only=False):
+    """Check the exact publication consumed by monitoring and the forward observer."""
+    root = Path(root)
+    latest = root / "latest"
+    data = json.loads((latest / "market.json").read_text())
+    status = json.loads((latest / "status.json").read_text())
+    day = data["day"]
+    checked = datetime.fromisoformat(data["checked_at"])
+    rows = data["indices"]
+    if (
+        status != {k: data[k] for k in ("day", "status", "source", "checked_at", "research_only")}
+        or data["schema"] != "index-brief/1"
+        or data.get("format_version") != 3
+        or data["status"] != "index_only"
+        or data["source"] != "Tencent"
+        or data["research_only"] is not True
+        or status["research_only"] is not True
+        or (expected is not None and day != expected)
+        or date.fromisoformat(day).isoformat() != day
+        or checked.tzinfo is None
+        or not datetime.fromisoformat(day + "T16:00:00+08:00") <= checked <= now
+        or not isinstance(rows, dict)
+        or not {"sh000300", "sh000852"} <= rows.keys() <= CODES.keys()
+        or len(rows) < 3
+    ):
+        raise ValueError("invalid public bulletin")
+    for key, row in rows.items():
+        if not isinstance(row, dict) or row.get("name") != CODES[key]:
+            raise ValueError("invalid index")
+        for field in ("1", "5", "20", "60", "vol20", "from_high"):
+            value = row.get(field)
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= -1:
+                raise ValueError("invalid index metric")
+        if row["vol20"] < 0 or row["from_high"] > 0:
+            raise ValueError("invalid index range")
+    md = (latest / "market.md").read_text().rstrip()
+    if md != render(day, rows, checked.astimezone(TZ), "daily"):
+        raise ValueError("inconsistent public report")
+    if not latest_only:
+        archive = root / "daily" / (day.replace("-", "/") + ".md")
+        if (
+            archive.read_text().rstrip() != md
+            or (root / "README.md").read_text().rstrip() != home(md)
+            or f"[{day}]({archive.relative_to(root / 'daily').as_posix()})"
+            not in (root / "daily/README.md").read_text()
+        ):
+            raise ValueError("inconsistent published copies")
+    return data
+
+
+def brief(root, period="daily"):
+    now = datetime.now(TZ)
+    window = session_window(now, os.environ.get("EXPECTED_DAY"))
+    cutoff, expected = window
+    if period == "monthly" and os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+        if (
+            expected[:7] != now.strftime("%Y-%m")
+            or (Path(root) / "monthly" / (expected[:7] + ".md")).exists()
+        ):
+            print("No new monthly index bulletin due.")
+            return
+    baseline = fetch("sh000300", window=window)
+    required = set(sorted(d for d in baseline if d <= cutoff)[-61:])
+    if len(required) < 61:
+        raise ValueError("missing public benchmark")
+    others = [k for k in CODES if k != "sh000300"]
+    prices = {"sh000300": baseline}
+    with ThreadPoolExecutor(4) as pool:
+        prices.update(
+            zip(others, pool.map(lambda code: fetch(code, window=window, required=required), others))
+        )
+    day, rows = calculate(prices, now, expected)
+    now = datetime.now(TZ)
+    prior = Path(root) / "latest/market.json"
+    if prior.exists() and period == "daily":
+        last = json.loads(prior.read_text())
+        if last["day"] > day or (last["day"] == day and last["status"] == "verified"):
+            raise ValueError("refuse to overwrite a newer or verified report")
+        if last.get("format_version") == 3 and last.get("indices") == rows and last["day"] == day:
+            try:
+                read_public(root, now, day)
+            except (FileNotFoundError, ValueError, TypeError, KeyError, OverflowError):
+                # Rebuild damaged derived copies only after obtaining fresh, aligned closes.
+                pass
+            else:
+                print((Path(root) / "latest/market.md").read_text())
+                return
+    md = render(day, rows, now, period)
     post(
         root,
         md,

@@ -142,13 +142,17 @@ def test_index_bridge_is_dated_and_replaced_in_place(tmp_path, monkeypatch):
         schema="index-brief/1",
         status="index_only",
         research_only=True,
-        indices={k: values for k in brief.CODES},
+        format_version=3,
+        indices={k: dict(values, name=v) for k, v in brief.CODES.items()},
     )
-    brief.post(tmp_path, "# " + day, data)
     from tools import delivery
     from datetime import datetime
 
     clock = datetime.fromisoformat(day + "T19:00:00+08:00")
+    report = brief.render(day, data["indices"], datetime.fromisoformat(data["checked_at"]), "daily")
+    brief.post(tmp_path / "full", report, data)
+    (tmp_path / "full/latest").rename(tmp_path / "latest")
+    assert not (tmp_path / "daily").exists()
     monkeypatch.setattr(reader, "datetime", type("Clock", (), dict(now=lambda tz: clock)))
     with pytest.raises(ValueError):
         delivery.public_check(tmp_path, DAY, clock)

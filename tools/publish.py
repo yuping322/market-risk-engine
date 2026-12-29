@@ -257,7 +257,8 @@ def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, r
                     check=True,
                     timeout=90,
                 )
-                if not html.with_suffix(".pdf").read_bytes().startswith(b"%PDF"):
+                pdf = html.with_suffix(".pdf").read_bytes()
+                if not pdf.startswith(b"%PDF") or not pdf.rstrip().endswith(b"%%EOF"):
                     raise ValueError("PDF rendering failed")
             except (OSError, ValueError, subprocess.SubprocessError):
                 html.with_suffix(".pdf").unlink(missing_ok=True)

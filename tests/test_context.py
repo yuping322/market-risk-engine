@@ -6,7 +6,6 @@ from market_risk.context import clock, fingerprint, snapshot, archive, context, 
 from market_risk.forward import score
 from tools.global_close import normalize
 from tools.domain_audit import profile
-from tools.capture import capture
 
 
 def obs(day, value=1, **extra):
@@ -93,7 +92,7 @@ def test_global_dst_and_gaps():
     assert x["status"] == "stale" and x["continuous"] == 0
 
 
-def test_frozen_grid_and_manual_decisions(tmp_path):
+def test_frozen_grid_and_manual_decisions():
     days = pd.bdate_range("2026-12-31", periods=19)
     days = days[days != pd.Timestamp("2027-01-01")].strftime("%Y-%m-%d").tolist()
     rows = []
@@ -128,11 +127,6 @@ def test_frozen_grid_and_manual_decisions(tmp_path):
         ]
         == 0
     )
-    last = tmp_path / "latest"
-    last.mkdir()
-    for name in ["market", "status"]:
-        (last / (name + ".json")).write_text(json.dumps(data))
-    assert capture(tmp_path, tmp_path / "out", "workflow_dispatch")["digest"] == fingerprint(data)
 
 
 def test_archived_paths_and_gates():

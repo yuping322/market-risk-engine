@@ -71,8 +71,9 @@ def test_published_receipt(lake, problem):
     else:
         doc["routine"]["coverage"][problem]["latest"] = "2026-12-30"
     brief.save(path, doc)
-    with pytest.raises(fulla.PendingSource if problem == "through" else ValueError):
+    with pytest.raises(ValueError) as error:
         lake.confirm(DAY, NOW)
+    assert not isinstance(error.value, fulla.PendingSource)
 
 
 def test_only_preflight_can_wait(lake, tmp_path, monkeypatch):
@@ -85,10 +86,21 @@ def test_only_preflight_can_wait(lake, tmp_path, monkeypatch):
     lake.calendar = lambda now: (["2027-01-04"], "2027-01-05")
     monkeypatch.setattr(fulla, "Lake", lambda *args: lake)
     monkeypatch.setattr(cloud, "datetime", type("Clock", (), {"now": lambda tz: NOW + timedelta(days=1)}))
+    info = delivery.inspect(lake, Store("out"), tmp_path, NOW + timedelta(days=1))
+    assert "upstream_pending" in info["errors"] and "upstream" not in info["errors"]
     assert cloud.main() == "waiting_upstream"
     monkeypatch.setenv("EARLY", "false")
     with pytest.raises(fulla.PendingSource):
         cloud.main()
+    monkeypatch.setenv("EARLY", "true")
+    path = lake.store.path("manifest.json")
+    doc = json.loads(path.read_text())
+    doc["routine"]["coverage"]["stock_daily"]["rows"] = 0
+    brief.save(path, doc)
+    with pytest.raises(ValueError, match="missing closing data"):
+        cloud.main()
+    info = delivery.inspect(lake, Store("out"), tmp_path, NOW + timedelta(days=1))
+    assert "upstream" in info["errors"] and "upstream_pending" not in info["errors"]
     assert not Path("out").exists()
 
 
@@ -104,9 +116,10 @@ def test_new_year_holiday_and_stale_bulletin(tmp_path):
         brief.calculate(prices, NOW + timedelta(hours=12))
     brief.post(
         tmp_path,
-        "# " + day,
+        brief.render(day, indices, NOW, "daily"),
         dict(
             day=day,
+            format_version=3,
             indices=indices,
             status="index_only",
             research_only=True,
@@ -188,6 +201,10 @@ def test_automated_delivery_and_rejection_of_manual(tmp_path):
     folder = "reports/daily/" + day.replace("-", "/") + "/" + item["id"] + "/"
     for suffix, data in (
         ("market.md", "# 市场研究　" + day),
+        ("studio.html", "<html>overview</html>"),
+        ("broad.html", "<html>broad</html>"),
+        ("csi1000.html", "<html>csi1000</html>"),
+        ("broad.pdf", "%PDF-1.4\n%%EOF"),
         (
             "market.json",
             dict(
@@ -214,6 +231,12 @@ def test_automated_delivery_and_rejection_of_manual(tmp_path):
         )
 
     assert check()["before_open"]
+    pdf = store.path(folder + "broad.pdf")
+    content = pdf.read_bytes()
+    pdf.write_text("damaged")
+    with pytest.raises(ValueError, match="digest"):
+        check()
+    pdf.write_bytes(content)
     meta["event"] = "workflow_dispatch"
     with pytest.raises(ValueError, match="automated"):
         check()

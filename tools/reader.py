@@ -11,7 +11,7 @@ import tempfile
 
 from market_risk_client import Store, validate_index, timestamp
 from .reading import ARCHIVE, HOME, render, index_page
-from .brief import TZ, CODES
+from .brief import TZ, read_public
 
 
 def command(*args):
@@ -165,17 +165,12 @@ def load_page(store, day, choices):
 
 
 def public_copy(folder, expected):
-    from .delivery import public_check
-
     for name in ("market.md", "market.json", "status.json"):
         file = folder / "latest" / name
         if not file.resolve().is_relative_to(folder.resolve()) or file.is_symlink():
             raise ValueError("unexpected public path")
-    public_check(folder, expected, datetime.now(TZ))
-    data = json.loads((folder / "latest/market.json").read_text())
-    if set(data["indices"]) - CODES.keys():
-        raise ValueError("unexpected index")
-    return data
+    # This job checks out only latest/ from the public branch.
+    return read_public(folder, datetime.now(TZ), expected, latest_only=True)
 
 
 def refresh(store, expected, start="", end="", public=None):

@@ -6,31 +6,14 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 import tempfile
 
-from market_risk_client import Store, timestamp, open_joint
-from .brief import TZ, save
-from .fulla import Lake
+from market_risk_client import CorruptObject, Store, timestamp, open_joint
+from .brief import TZ, save, read_public
+from .fulla import Lake, PendingSource
 from .revisions import pin
 
 
 def public_check(root, day, now):
-    latest = root / "latest"
-    status = json.loads((latest / "status.json").read_text())
-    report = json.loads((latest / "market.json").read_text())
-    md = (latest / "market.md").read_text()
-    if (
-        status != {k: report[k] for k in ("day", "status", "source", "checked_at", "research_only")}
-        or status["day"] != day
-        or status["status"] != "index_only"
-        or status["research_only"] is not True
-        or status["source"] != "Tencent"
-        or report["schema"] != "index-brief/1"
-        or not {"sh000300", "sh000852"} <= report["indices"].keys()
-        or len(report["indices"]) < 3
-        or not md.startswith("# " + day)
-        or not timestamp(day + "T16:00:00+08:00") <= timestamp(status["checked_at"]) <= now
-    ):
-        raise ValueError("invalid public bulletin")
-    return status["checked_at"]
+    return read_public(root, now, day)["checked_at"]
 
 
 def report_check(store, record):
@@ -52,6 +35,21 @@ def report_check(store, record):
         or not read("market.md").startswith("# 市场研究　" + record["day"])
     ):
         raise ValueError("invalid report")
+    # An intact risk payload alone cannot establish that the report is still readable.
+    for name in ("studio.html", "broad.html", "csi1000.html"):
+        key = folder + name
+        if key not in meta["files"]:
+            raise CorruptObject("missing report attachment")
+        store.fetch(key, meta["files"][key])
+    base = record["path"].removesuffix("manifest.json")
+    for pool, prefix in (("broad", ""), ("csi1000", "csi1000/")):
+        for key in (
+            folder + pool + ".pdf",
+            base + prefix + "research_diagnostics.json",
+            base + prefix + "risk_check.json",
+        ):
+            if key in meta["files"]:
+                store.fetch(key, meta["files"][key])
     return meta
 
 
@@ -128,6 +126,8 @@ def inspect(lake, store, public, now):
         # Continue independent checks, keeping even provider exception text out of the report.
         try:
             info[key] = operation()
+        except PendingSource:
+            errors.append("upstream_pending" if key == "upstream" else key)
         except Exception:
             errors.append(key)
 

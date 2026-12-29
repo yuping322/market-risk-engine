@@ -242,7 +242,7 @@ def test_public_bulletin_never_uses_drive(tmp_path, monkeypatch, capsys):
     while close.weekday() >= 5:
         close -= timedelta(days=1)
     axis = {close - timedelta(days=i): 100 + i for i in range(80)}
-    monkeypatch.setattr(bulletin, "fetch", lambda code: axis)
+    monkeypatch.setattr(bulletin, "fetch", lambda code, **kwargs: axis)
     monkeypatch.setenv("RCLONE_CONFIG", str(tmp_path / "private.conf"))
     (tmp_path / "private.conf").write_text("private-marker")
     root = tmp_path / "reports"
@@ -313,6 +313,13 @@ def test_drive_job_never_creates_public_files(tmp_path, monkeypatch, shared, cap
     new = open_client("drive", universe="csi1000")
     assert len(new.records) == 2 and new.risk.latest()
     assert old.read_text() == "broken"
+    assert cloud.main() == "verified_existing"
+    desk = new.store.path("reports/daily/2024/06/28/" + new.record["id"] + "/studio.html")
+    desk.write_text("damaged")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "3")
+    assert cloud.main() == "verified_current"
+    assert len(open_client("drive").records) == 3
+    assert desk.read_text() == "damaged"
     assert cloud.main() == "verified_existing"
 
 
