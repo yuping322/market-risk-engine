@@ -1,6 +1,6 @@
 """Build human-facing Drive PDFs separately from the immutable research store."""
 
-from datetime import date
+from datetime import date, datetime
 import hashlib
 import json
 import os
@@ -10,7 +10,8 @@ import subprocess
 import tempfile
 
 from market_risk_client import Store, validate_index, timestamp
-from .reading import ARCHIVE, HOME, render
+from .reading import ARCHIVE, HOME, render, index_page
+from .brief import TZ, CODES
 
 
 def command(*args):
@@ -163,13 +164,25 @@ def load_page(store, day, choices):
     return data, links, dict(industries=industries, alternate=alternate)
 
 
-def refresh(store, expected, start="", end=""):
+def public_copy(folder, expected):
+    from .delivery import public_check
+
+    for name in ("market.md", "market.json", "status.json"):
+        file = folder / "latest" / name
+        if not file.resolve().is_relative_to(folder.resolve()) or file.is_symlink():
+            raise ValueError("unexpected public path")
+    public_check(folder, expected, datetime.now(TZ))
+    data = json.loads((folder / "latest/market.json").read_text())
+    if set(data["indices"]) - CODES.keys():
+        raise ValueError("unexpected index")
+    return data
+
+
+def refresh(store, expected, start="", end="", public=None):
     if not store.remote or date.fromisoformat(expected).isoformat() != expected:
         raise ValueError("expected trading day required")
     root = entries(store.root)
-    if "operations" not in root:
-        return "empty"
-    inventory = sources(store, entries(store.path("operations")))
+    inventory = sources(store, entries(store.path("operations")) if "operations" in root else {})
     path = store.root + "/" + ARCHIVE
     if ARCHIVE not in root:
         command("mkdir", path)
@@ -190,10 +203,22 @@ def refresh(store, expected, start="", end=""):
             latest = (data, links, extra)
         pdf = day + ".pdf"
         dates[day] = write_pdf(render(data, links, **extra), path + "/" + pdf, existing.get(pdf))
-    if not latest:
+    if public and (not latest or latest[0]["day"] < expected):
+        bulletin = public_copy(public, expected)
+        previous = None
+        if latest:
+            prev = latest[0]
+            previous = (prev["day"], prev["status"], dates[prev["day"]])
+        pdf = expected + ".pdf"
+        dates[expected] = write_pdf(
+            index_page(bulletin, previous=previous), path + "/" + pdf, existing.get(pdf)
+        )
+        html = index_page(bulletin, previous=previous, dates=dates, archive_id=root[ARCHIVE])
+    elif latest:
+        data, links, extra = latest
+        html = render(data, links, expected=expected, dates=dates, archive_id=root[ARCHIVE], **extra)
+    else:
         return "empty"
-    data, links, extra = latest
-    html = render(data, links, expected=expected, dates=dates, archive_id=root[ARCHIVE], **extra)
     write_pdf(html, store.root + "/" + HOME, root.get(HOME))
     return "ready"
 
@@ -208,6 +233,9 @@ if __name__ == "__main__":
         or target.root.endswith(":")
     ):
         raise ValueError("unsafe reading destination")
-    outcome = refresh(target, os.environ["EXPECTED_DAY"], os.getenv("START", ""), os.getenv("END", ""))
+    public = Path("public") if os.environ.get("PUBLIC_READY") == "true" else None
+    outcome = refresh(
+        target, os.environ["EXPECTED_DAY"], os.getenv("START", ""), os.getenv("END", ""), public
+    )
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         print(f"reader={outcome}", file=out)

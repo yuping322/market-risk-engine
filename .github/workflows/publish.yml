@@ -92,7 +92,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
   drive:
-    needs: session
+    needs: [session, bulletin]
     if: >-
       always() && !cancelled() &&
       github.repository_id == '1515995750' && github.repository == 'yuping322/market-risk-engine' &&
@@ -160,16 +160,26 @@ jobs:
             echo "::error::Drive research failed. Check configuration and data coverage. Private output withheld."
             exit 1
           fi
+      - name: Read only the published index bulletin
+        id: public
+        if: always() && !cancelled() && !inputs.preview && inputs.mode == 'daily' && needs.bulletin.result == 'success' && steps.source.outputs.full == 'true'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: reports
+          path: public
+          persist-credentials: false
+          sparse-checkout: latest
       - name: Rebuild private date index and reading PDFs
         id: desk
         if: >-
           always() && !cancelled() && !inputs.preview && steps.source.outputs.full == 'true' &&
           needs.session.result == 'success' && (inputs.mode == 'daily' || inputs.mode == 'backfill') &&
-          (inputs.reader_only || contains(fromJSON('["verified_current","verified_existing","verified_observation_only","archive_only","waiting_upstream"]'), steps.compute.outputs.result))
+          (inputs.reader_only || steps.public.outcome == 'success' || contains(fromJSON('["verified_current","verified_existing","verified_observation_only","archive_only","waiting_upstream"]'), steps.compute.outputs.result))
         env:
           CONF: ${{ secrets.RCLONE_CONF }}
           LAKE: ${{ vars.GDRIVE_LAKE_PATH || 'gdrive:Shared_Quant_Market_Data_FullA' }}
           OUTPUT: ${{ vars.GDRIVE_RISK_PATH || 'gdrive:Shared_Quant_Market_Risk' }}
+          PUBLIC_READY: ${{ steps.public.outcome == 'success' }}
           EXPECTED_DAY: ${{ needs.session.outputs.day }}
           START: ${{ inputs.start }}
           END: ${{ inputs.end }}

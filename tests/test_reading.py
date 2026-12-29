@@ -130,3 +130,55 @@ def test_duplicate_drive_objects(monkeypatch):
     monkeypatch.setattr(reader, "command", lambda *args: json.dumps([dict(Name="m", ID="x")] * 2))
     with pytest.raises(ValueError, match="ambiguous"):
         reader.entries("folder")
+
+
+def test_index_bridge_is_dated_and_replaced_in_place(tmp_path, monkeypatch):
+    day = "2026-12-29"
+    values = dict(vol20=0.02, from_high=-0.03, **{"1": 0.01, "5": -0.03, "20": 0.03, "60": 0})
+    data = dict(
+        day=day,
+        source="Tencent",
+        checked_at=day + "T18:02:00+08:00",
+        schema="index-brief/1",
+        status="index_only",
+        research_only=True,
+        indices={k: values for k in brief.CODES},
+    )
+    brief.post(tmp_path, "# " + day, data)
+    from tools import delivery
+    from datetime import datetime
+
+    clock = datetime.fromisoformat(day + "T19:00:00+08:00")
+    monkeypatch.setattr(reader, "datetime", type("Clock", (), dict(now=lambda tz: clock)))
+    with pytest.raises(ValueError):
+        delivery.public_check(tmp_path, DAY, clock)
+    store = Store("gdrive:private")
+    monkeypatch.setattr(
+        reader,
+        "entries",
+        lambda p: {
+            reading.ARCHIVE: "days",
+            "operations": "ops",
+            reading.HOME: "home",
+            DAY + ".pdf": "old",
+            day + ".pdf": "pinned",
+        },
+    )
+    monkeypatch.setattr(reader, "sources", lambda *args: {DAY: {}})
+    monkeypatch.setattr(reader, "choose", lambda *args: True)
+    monkeypatch.setattr(reader, "load_page", lambda store, d, c: ({"day": d, "status": "replay"}, {}, {}))
+    monkeypatch.setattr(reader, "render", lambda data, links, **extra: data["day"])
+    writes = []
+
+    def write(html, dest, previous):
+        writes.append((html, dest, previous))
+        return previous or "new"
+
+    monkeypatch.setattr(reader, "write_pdf", write)
+    assert reader.refresh(store, day, public=tmp_path) == "ready"
+    assert "仅公开指数" in writes[-1][0] and "上一份研究 · 2026-12-28 · 历史回放" in writes[-1][0]
+    assert "file/d/pinned/view" in writes[-1][0] and writes[-2][-1] == "pinned"
+    monkeypatch.setattr(reader, "sources", lambda *args: {day: {}})
+    monkeypatch.setattr(reader, "public_copy", lambda *args: pytest.fail("must prefer the research copy"))
+    reader.refresh(store, day, public=tmp_path)
+    assert writes[-2] == (day, store.root + "/" + reading.ARCHIVE + "/" + day + ".pdf", "pinned")

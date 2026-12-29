@@ -125,6 +125,71 @@ def comparison(pools, fields):
     return "<table><tr><th>指标</th><th>全市场</th><th>中证 1000</th></tr>" + rows + "</table>"
 
 
+def date_links(dates, archive_id):
+    recent = ""
+    if archive_id:
+        recent = '<section class="recent"><h2>按交易日查找　' + link("全部日期", archive_id, True) + "</h2>"
+        recent += (
+            "".join(link(d, ident) for d, ident in sorted(dates.items(), reverse=True)[:10]) + "</section>"
+        )
+    else:
+        recent = f'<div class="note">本页按交易日归档。查其他日期请打开 Drive 的 {ARCHIVE} 文件夹。</div>'
+    return recent
+
+
+def index_page(data, *, dates=None, archive_id=None, previous=None):
+    """A same-day public close while the private report is pending."""
+    from .brief import CODES, REPORTS
+
+    day = data["day"]
+    rows = data["indices"]
+    small, large = rows["sh000852"], rows["sh000300"]
+    ranked = sorted(rows, key=lambda k: -rows[k]["1"])
+    rising = sum(r["1"] > 0 for r in rows.values())
+    falling = sum(r["1"] < 0 for r in rows.values())
+    watch = small["5"] <= -0.05 + 1e-12 and small["5"] - large["5"] <= -0.02 + 1e-12
+    scoreboard = ""
+    for code in ranked:
+        row = rows[code]
+        cells = "".join(
+            f"<td>{pct(row[key], key != 'vol20')}</td>"
+            for key in ("1", "5", "20", "60", "vol20", "from_high")
+        )
+        scoreboard += f"<tr><td>{escape(CODES[code])}</td>{cells}</tr>"
+    cards = "".join(
+        f"<div><small>{label}</small><b>{value}</b></div>"
+        for label, value in (
+            ("沪深 300", pct(large["1"], True)),
+            ("中证 1000", pct(small["1"], True)),
+            ("上涨指数", f"{rising} / {len(rows)}"),
+            ("下跌指数", f"{falling} / {len(rows)}"),
+        )
+    )
+    previous_link = (
+        link("上一份研究 · " + previous[0] + " · " + TITLES[previous[1]], previous[2]) if previous else ""
+    )
+    return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+    <title>{escape(day)} · 仅公开指数</title><style>{CSS}</style><body><article>
+    <header><div class="line"><span>市场研究　 /　 {"每日看板" if archive_id else "交易日档案"}</span>
+    <span class="caution">仅公开指数</span></div><h1>{escape(day)}　收盘速览</h1>
+    <p>本页生成时尚无当日完整研究。行业、风格和风险模型暂缺。请稍后重新打开同一日期。</p></header>
+    <section class="cards">{cards}</section>
+    <section><h2>01　收盘重点</h2>
+    <p>{CODES[ranked[0]]} 居首，{CODES[ranked[-1]]} 居末。涨跌家数仅统计指数，不能代表个股广度。</p>
+    <p>中证 1000 相对沪深 300，当日 {diff(small["1"], large["1"])}，近 5 日 {diff(small["5"], large["5"])}。</p>
+    <p>近 20 日日波动分别为 {pct(small["vol20"])} 和 {pct(large["vol20"])}。</p></section>
+    <section><h2>02　指数对照</h2><table><tr><th>指数</th><th>当日</th><th>5 日</th><th>20 日</th>
+    <th>60 日</th><th>日波动</th><th>距高点</th></tr>{scoreboard}</table>
+    <p class="muted">按当日收益排序。日波动和距收盘高点均使用 20 个交易日窗口。</p></section>
+    <section><h2>03　五日压力观察　 /　 {"触发" if watch else "未触发"}</h2>
+    <p>中证 1000 近 5 日 {pct(small["5"], True)}。跌幅至少 5% 且落后沪深 300 至少 2 个百分点才触发。仅供模拟观察。</p>
+    <nav><a href="{REPORTS}/daily/{day.replace("-", "/")}.md">当日公开简报 ↗</a>{previous_link}</nav></section>
+    {date_links(dates, archive_id)}
+    <footer>腾讯行情　 /　 仅公开指数　 /　 上海时间 {escape(data["checked_at"][:16].replace("T", " "))} 查询</footer>
+    </article></body></html>"""
+
+
 def render(data, links, *, expected=None, dates=None, archive_id=None, alternate=None, industries=None):
     day, status, pools = data["day"], data["status"], data["universes"]
     title = TITLES[status]
@@ -158,14 +223,7 @@ def render(data, links, *, expected=None, dates=None, archive_id=None, alternate
     )
     if alternate:
         nav += link("另看" + TITLES[alternate[0]], alternate[1])
-    recent = ""
-    if archive_id:
-        recent = '<section class="recent"><h2>按交易日查找　' + link("全部日期", archive_id, True) + "</h2>"
-        recent += (
-            "".join(link(d, ident) for d, ident in sorted(dates.items(), reverse=True)[:10]) + "</section>"
-        )
-    else:
-        recent = f'<div class="note">本页按交易日归档。查其他日期请打开 Drive 的 {ARCHIVE} 文件夹。</div>'
+    recent = date_links(dates, archive_id)
     head = f"""<header><div class="line"><span>市场研究　 /　 {"每日看板" if archive_id else "交易日档案"}</span>
     <span class="{badge}">{title}</span></div><h1>{escape(day)}　收盘观察</h1><p>{notice}</p></header>"""
     table = comparison(
