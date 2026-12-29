@@ -4,42 +4,28 @@ import fcntl
 import json
 import os
 from contextlib import contextmanager
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
 import pandas as pd
+from .provenance import runtime
+from .receipts import resolve_rows
 from .release import digest, dump, run, verify
 
 
-def assemble(panel, output, append=None):
+def assemble(panel, output, append=None, *, latest=False, verify_full=False, horizon=509):
     """Choose the last observable revision of each session at its own cutoff."""
     target = Path(output)
     if target.exists() or target.with_suffix(".source.json").exists():
         raise FileExistsError(target)
     sources = [Path(panel)] + ([Path(append)] if append else [])
     ids = [digest(p) for p in sources]
-    raw = pd.concat([pd.read_parquet(p) for p in sources], ignore_index=True)
-    raw["date"] = pd.to_datetime(raw.date)
-    keys = ["date", "symbol"]
-    if raw[keys].isna().any().any() or (raw.date.dt.normalize() != raw.date).any():
-        raise ValueError("invalid keys")
-    times = []
-    for col in ["published_at", "observed_at"]:
-        if col not in raw:
-            raise ValueError("two dated receipts required")
-        text = raw[col].astype(str)
-        if not text.str.contains(r"(?:Z|[+-]\d\d:?\d\d)$").all():
-            raise ValueError("missing receipt timezone")
-        raw[col] = pd.to_datetime(raw[col], utc=True, format="mixed")
-        times.append(col)
-    raw["known_at"] = raw[times].max(axis=1)
-    cutoff = raw.date.dt.tz_localize("Asia/Shanghai") + timedelta(hours=20)
-    usable = raw[raw.known_at <= cutoff].drop_duplicates()
-    if usable.duplicated(keys + ["known_at"]).any():
-        raise ValueError("contradictory simultaneous revisions")
-    final = usable.sort_values("known_at").drop_duplicates(keys, keep="last").sort_values(keys)
-    if len(final) != len(raw[keys].drop_duplicates()):
-        raise ValueError("no timely revision for a required row")
+    parts = [pd.read_parquet(p) for p in sources]
+    if any("latest_revision_replay" in part for part in parts):
+        raise ValueError("cannot assemble a replay, provide the original receipts")
+    final, audit = resolve_rows(
+        pd.concat(parts, ignore_index=True), len(parts[0]), latest, verify_full, horizon
+    )
     if ids != [digest(p) for p in sources]:
         raise ValueError("input changed")
     target.parent.mkdir(exist_ok=True, parents=True)
@@ -47,9 +33,8 @@ def assemble(panel, output, append=None):
     info = {
         "source_hashes": ids,
         "rows": len(final),
-        "rejected_late": int((raw.known_at > cutoff).sum()),
+        **audit,
         "sha256": digest(target),
-        "clock": "supplied_dual_timestamps",
     }
     dump(target.with_suffix(".source.json"), info)
     return info
@@ -94,6 +79,8 @@ def resolve(store, key):
 
 def check_quality(path, minimum):
     m = json.loads((path / "market_snapshot.json").read_text())
+    if m.get("input_clock") == "latest_revision_replay":
+        raise ValueError("cannot advance daily from latest revisions")
     if m["coverage"]["weight_covered"] < minimum:
         raise ValueError("benchmark coverage below threshold")
     if len(m["indicators"]) != 6:
@@ -141,10 +128,16 @@ def daily(
             if expected_digest and inputs["panel"] != expected_digest:
                 raise ValueError("receipt changed")
             code = {p.name: digest(p) for p in Path(__file__).parent.glob("*.py")}
+            environment = runtime()
             key = None
             for candidate in archive.glob(asof + "-*"):
                 manifest = resolve(store, candidate.name)
-                if manifest["inputs"] == inputs and manifest["source"] == code and manifest["days"] == days:
+                if (
+                    manifest["inputs"] == inputs
+                    and manifest["source"] == code
+                    and manifest["days"] == days
+                    and manifest.get("runtime") == environment
+                ):
                     key = candidate.name
                     break
             reused = key is not None

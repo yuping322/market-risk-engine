@@ -11,7 +11,16 @@ def dividends(path, dates, prices):
     payouts = pd.read_parquet(path, columns=["ex_date", "cash_div_tax"]).dropna()
     if payouts.empty:
         return pd.Series(np.nan, index=dates)
-    daily = payouts.groupby(pd.to_datetime(payouts.ex_date)).cash_div_tax.sum()
+    # No event identifier is available. Reject colliding records instead of
+    # counting both an original distribution and its correction.
+    ex = pd.to_datetime(payouts.ex_date.astype(str), format="mixed")
+    if (
+        ex.duplicated().any()
+        or not np.isfinite(payouts.cash_div_tax).all()
+        or payouts.cash_div_tax.lt(0).any()
+    ):
+        raise ValueError("invalid or ambiguous dividend")
+    daily = payouts.groupby(ex).cash_div_tax.sum()
     axis = daily.index.union(dates).sort_values()
     sums = daily.reindex(axis, fill_value=0.0).rolling("365D", closed="left").sum().reindex(dates)
     return sums.where(dates > daily.index.min()) / prices.where(prices > 0)

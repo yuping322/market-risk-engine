@@ -1,12 +1,18 @@
 """Bounded, checksum-verified FullA canonical reader. No provider or write path."""
 
+import hashlib
 import json
 import re
 from datetime import timedelta
 import pandas as pd
 import pyarrow.parquet as pq
 from market_risk_client import Store, sha, timestamp
-from .qdata_panel import normalize
+from .qdata_panel import contract, normalize
+
+WARMUP = 252
+DISPLAY = 180
+LONG_HISTORY = 252 + 5 - 1
+
 
 FIELDS = {
     "stock_daily": "date symbol adjust change_pct amount turnover_rate open close high low pre_close",
@@ -31,6 +37,7 @@ class Lake:
         if self.doc["snapshot_id"] != self.id or self.doc["status"] != "COMMITTED":
             raise ValueError("uncommitted source")
         self.created = timestamp(self.doc["created_at"])
+        self.partitions = {}
         self.names = {p["dataset"] for p in self.doc["partitions"]}
 
     def read(self, name, start=None, end=None):
@@ -53,11 +60,32 @@ class Lake:
                 or prov["partition_value"] != year
             ):
                 raise ValueError("inconsistent partition")
+            if name != "trading_calendar":
+                if prov.get("source") != "fulla.parquet" or prov.get("source_ids") != ["fulla.parquet"]:
+                    raise ValueError("unknown or mixed partition source")
+                if str(prov.get("contract_version", "")).split(".")[0] != "1":
+                    raise ValueError("unknown upstream contract")
+            key = f"{name}/{year}"
+            if self.partitions.get(key, {}).get("sha256", marker) != marker:
+                raise ValueError("ambiguous partition version")
+            self.partitions[key] = dict(
+                sha256=marker,
+                version=version,
+                source=prov.get("source"),
+                contract=prov.get("contract_version"),
+                state=prov.get("provenance_state"),
+            )
             path = self.store.fetch(base + "/data.parquet", marker)
             columns = pq.read_schema(path).names
             frame = (
                 pq.ParquetFile(path)
-                .read(columns=[c for c in FIELDS[name].split() if c in columns])
+                .read(
+                    columns=[
+                        c
+                        for c in columns
+                        if c in FIELDS[name].split() or c.removesuffix("_unit") in FIELDS[name].split()
+                    ]
+                )
                 .to_pandas()
             )
             if start and "date" in frame:
@@ -84,61 +112,120 @@ class Lake:
             raise ValueError("unconfirmed exchange calendar or future source")
         return closed, sessions[len(closed)]
 
-    def panels(self, sessions, folder, with_index=True):
-        if len(sessions) < 433:
+    def panels(self, sessions, folder, with_index=True, *, days=LONG_HISTORY):
+        if not isinstance(days, int) or days < DISPLAY:
+            raise ValueError("need at least 180 research sessions")
+        sessions = list(sessions[-(days + WARMUP + 1) :])
+        if len(sessions) < DISPLAY + WARMUP + 1:
             raise ValueError("insufficient warmup calendar")
-        start, end = sessions[-433], sessions[-1]
+        if sessions != sorted(set(sessions)):
+            raise ValueError("duplicate or unsorted exchange sessions")
+        self.partitions = {k: v for k, v in self.partitions.items() if k.startswith("trading_calendar/")}
+        self.panel_quality, self.short_industry_by_pool, self.pool_errors = {}, {}, {}
+        self.analysis_days_by_pool = {}
+        start, end = sessions[0], sessions[-1]
         tables = {}
+        earlier = str((pd.Timestamp(start) - pd.Timedelta(days=550)).date())
         for name in FIELDS:
-            if name == "trading_calendar" or (name == "index_weight" and not with_index):
+            if name in ("trading_calendar", "index_weight"):
                 continue
             if name in ("money_flow", "stk_limit_price") and name not in self.names:
                 continue
-            lower = start
-            if name in ("fina_indicator", "industry", "index_weight"):
-                lower = str((pd.Timestamp(start) - pd.Timedelta(days=550)).date())
-            frame = self.read(name, lower, end)
-            if "symbol" in frame:
-                frame["symbol"] = (
-                    frame.symbol.astype("string")
-                    .str.upper()
-                    .str.replace(r"^(SH|SZ|BJ)\.(\d{6})$", r"\2.\1", regex=True)
-                )
-            if "index_code" in frame:
-                frame["index_code"] = (
-                    frame.index_code.astype("string")
-                    .str.upper()
-                    .str.replace(r"^(SH|SZ)\.(\d{6})$", r"\2.\1", regex=True)
-                )
+            frame = self.read(name, earlier if name in ("fina_indicator", "industry") else start, end)
             if name == "fina_indicator" and "assets_turnover" in frame and "assets_turn" not in frame:
                 frame = frame.rename(columns={"assets_turnover": "assets_turn"})
             tables[name] = frame
         stock = tables["stock_daily"]
-        if "change_pct" not in stock or stock.change_pct.isna().any():
-            if "pre_close" not in stock:
-                raise ValueError("missing adjusted daily changes")
-            stock["change_pct"] = stock.get("change_pct", pd.Series(index=stock.index, dtype=float)).fillna(
-                100 * (stock.close / stock.pre_close - 1)
-            )
-        if not stock.date.dt.strftime("%Y-%m-%d").isin(sessions).all():
-            raise ValueError("unexpected market sessions")
-        weights = tables.pop("index_weight", None)
-        self.short_industry = False
+        index = tables["index_daily"]
+        bench = index[index.index_code.str.upper().isin(["000300.SH", "SH.000300"])]
+        # A short prefix is recoverable. Never compact over an interior hole.
+        first = max(stock.date.min(), bench.date.min())
+        sessions = [d for d in sessions if pd.Timestamp(d) >= first]
+        self.analysis_days = len(sessions) - WARMUP - 1
+        if self.analysis_days < DISPLAY:
+            raise ValueError("insufficient warmup data")
+        for series in (stock.date, bench.date):
+            observed = sorted(series.drop_duplicates().dt.strftime("%Y-%m-%d"))
+            if [day for day in observed if day >= sessions[0]] != sessions:
+                raise ValueError("incomplete daily coverage")
+        tables["index_daily"] = index[index.date >= sessions[0]]
         result = {}
         for key in ["broad", "csi1000"] if with_index else ["broad"]:
-            if key == "csi1000":
-                tables.update(index_weight=weights, universe="000852.SH")
-            q = normalize(tables, "000300.SH", 100)
-            if sorted(q.date.dt.strftime("%Y-%m-%d").unique()) != sessions[-432:]:
-                raise ValueError("incomplete daily coverage")
-            if with_index and q.groupby("date").cap.count().tail(181).min() < 4000:
-                raise ValueError("partial FullA valuations")
-            subset = q[q.weight > 0]
-            sector = subset.weight.where(subset.industry.notna(), 0).groupby(subset.date).sum().tail(181)
-            if len(sector) < 181 or sector.min() < 0.90:
-                self.short_industry = True
-            target = folder / (key + ".parquet")
-            q.to_parquet(target, index=False, compression="zstd")
-            result[key] = (target, sha(target))
-            del q
+            try:
+                if key == "csi1000":
+                    tables.update(
+                        index_weight=self.read("index_weight", earlier, end), universe="000852.SH"
+                    )
+                q = normalize(tables, "000300.SH", 100, source="fulla")
+                if sorted(q.date.drop_duplicates().dt.strftime("%Y-%m-%d")) != sessions[1:]:
+                    raise ValueError("incomplete daily coverage")
+                if with_index and q.groupby("date").cap.count().tail(self.analysis_days + 1).min() < 4000:
+                    raise ValueError("partial FullA valuations")
+                quality = coverage(q, self.analysis_days)
+                quality.update(
+                    snapshot=self.id,
+                    created=self.created.isoformat(),
+                    pool=key,
+                    clock="published_date_only",
+                    actual_receipts=False,
+                    contract=contract("fulla", 100),
+                    partitions=self.partitions.copy(),
+                    calendar_sha256=hashlib.sha256("\n".join(sessions).encode()).hexdigest(),
+                    requested_days=days,
+                    calendar_analysis_days=self.analysis_days,
+                    display_days=DISPLAY,
+                    warmup_days=WARMUP,
+                    raw_sessions=len(sessions),
+                    start=sessions[0],
+                    through=end,
+                    turnover_sources=q.turnover_source.value_counts().to_dict(),
+                )
+                target = folder / (key + ".parquet")
+                q.to_parquet(target, index=False, compression="zstd")
+                del q
+                quality["sha256"] = sha(target)
+                target.with_suffix(".source.json").write_text(json.dumps(quality, allow_nan=False))
+                result[key] = (target, quality["sha256"])
+                self.panel_quality[key] = quality
+                self.analysis_days_by_pool[key] = quality["analysis_days"]
+                self.short_industry_by_pool[key] = quality["short_industry"]
+            except (ValueError, KeyError, FileNotFoundError) as error:
+                self.pool_errors[key] = str(error)
+        self.short_industry = any(self.short_industry_by_pool.values())
+        if not result:
+            raise ValueError(f"no usable panels {self.pool_errors}")
         return result
+
+
+def coverage(q, days):
+    """Zero-weight gaps must survive aggregation. Never renormalize missing members."""
+    axis = q.date.drop_duplicates().sort_values().tail(days + 1)
+    subset = q.loc[(q.weight > 0) & q.date.ge(axis.iloc[0])]
+    fields = {
+        "industry": subset.industry.notna(),
+        "valuation": subset.cap.gt(0) & subset.pb.notna(),
+        "financial": subset.roe.notna() & subset.netprofit_yoy.notna(),
+        "benchmark": subset.r.notna() & subset.market.notna(),
+        "turnover": subset.turnover.notna(),
+    }
+    history = pd.DataFrame(
+        {
+            k: subset.weight.where(mask, 0).groupby(subset.date).sum().reindex(axis, fill_value=0)
+            for k, mask in fields.items()
+        }
+    )
+    missing = history.industry.lt(0.90)
+    # Preceding exposures need one additional day. Never splice across gaps
+    # or borrow a later membership snapshot to backfill the earlier period.
+    contiguous = int((~missing).iloc[::-1].cumprod().sum())
+    eligible = max(0, contiguous - 1)
+    history.index = history.index.strftime("%Y-%m-%d")
+    return dict(
+        short_industry=eligible < min(days, DISPLAY),
+        analysis_days=eligible,
+        short_history=eligible < LONG_HISTORY,
+        missing_long_sessions=max(0, LONG_HISTORY - eligible),
+        industry_gap_sessions=int(missing.sum()),
+        first_industry_gap=next(iter(history.index[missing]), None),
+        coverage_by_session=history.round(6).to_dict("index"),
+    )

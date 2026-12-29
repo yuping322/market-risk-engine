@@ -41,7 +41,7 @@
 
 ## 完整数据契约
 
-每次只读取一次上游 snapshots/CURRENT，校验 COMMITTED、分区路径、版本号、提交标记及文件摘要后读取最近窗口。使用 433 个交易日，首日用于基准涨跌计算，252 日预热，180 日研究。沪深 300 用于估计 Beta，broad 为可用股票市值加权，csi1000 使用 000852.SH 最近可用成分权重，最多前推 45 个日历日。此处的基准收益由昨日股票权重重建，可能与公布指数不同。
+每次只读取一次上游 snapshots/CURRENT，校验 COMMITTED、分区路径、版本号、提交标记及文件摘要后读取最近窗口。默认请求 509 个交易日，首日用于基准涨跌计算，252 日预热，最多 256 日风格历史。模型仍用 180 日估计。短前缀按池单独检查，长分位不够保持缺失。沪深 300 用于估计 Beta，broad 为可用股票市值加权，csi1000 使用 000852.SH 最近可用成分权重，最多前推 45 个日历日。此处的基准收益由昨日股票权重重建，可能与公布指数不同。
 
 行情表换手率按小数转为百分点。缺失时使用 FullA daily_basic 追加的 turnover_ratio 原始百分点，历史表单位需在首次实盘接源时核对。财务只使用更早公告，行业只使用当时已观察到的分类。模型要求最近 181 日估计窗口行业权重覆盖至少 90%，完整 FullA 估值每日不少于 4000 只，模型权重覆盖至少 90%，实现收益权重至少 95%，六项指标齐备，风险共同样本至少 60 日。集合或风险模型不合格时不能推进正式版本。
 
@@ -59,7 +59,7 @@ reports/{daily,weekly,monthly,backfill}/YYYY/MM/DD/<id>/
 operations/<id>.json
 ```
 
-完整包包括 Markdown、JSON 和两个股票池的 HTML、PDF。不可变目录先写入再回读校验，最后复查旧指针并更新 CURRENT。依赖单写入者，不支持其他进程同时改写指针。历史索引仅收录正式日报，避免补算污染可见历史。交易日 as_of 为 15 时，known_at 为本次计算完成时间，published_at 为远程文件校验后登记版本的时间，下一交易日 15 时到期。实际源数据逐笔到达时间不可由历史公告日期恢复。所有产物仅供研究。
+完整包包括 Markdown、JSON、studio.html 和两个股票池的 HTML。PDF 失败时记录警告并保留其他格式。不可变目录先写入再回读校验，最后复查旧指针并更新 CURRENT。依赖单写入者，不支持其他进程同时改写指针。历史索引仅收录正式日报，避免补算污染可见历史。交易日 as_of 为 15 时，known_at 为本次计算完成时间，published_at 为远程文件校验后登记版本的时间，下一交易日 15 时到期。实际源数据逐笔到达时间不可由历史公告日期恢复。所有产物仅供研究。
 
 ## 只读客户端
 
@@ -109,3 +109,19 @@ calibration_audit 按实现日保留预热、模型不可用、拟合失败、�
 运行 `python -m tools.overlap --holdings books.csv --fills fills.csv --out local/review`。持仓列为 date、book、symbol、weight（净值占比），可附 pb_q、vol20_q（0 至 1 分位），缺失单列。各账按净值和已投资部分分别比较，重叠取同一标的较小权重之和。低市净率与低波动分位均不超过三分之一计共同暴露。不要合并母子账。不同日期各自计算。
 
 可选成交列为 date、book、symbol、side（buy 或 sell）、filled_shares、filled_notional、capacity_shares。按账、日、标的和方向预先汇总，假定同日同向共用最小容量，比较独立与共享的成交金额加权缺口。结果仅反映按历史成交比例放大的模拟压力。输入和结果保留本机，不进入发布工作流。
+
+
+## 独立产品与联合读取
+
+每日分别校验 products/{broad,csi1000}/{market,risk}/CURRENT.json。单个池缺失或仅市场合格时，其余通过的产品可以更新，联合 CURRENT 保持上一完整版本。部分失败仍记入私有 operations 并将任务标为失败。旧版本过期会被客户端拒绝。周报、月报、回补和预览不推进任何产品指针。独立发布的同名日期可能来自不同批次，跨池或跨产品计算只用联合入口。
+
+```python
+from market_risk_client import open_client, open_product
+root = "gdrive:Shared_Quant_Market_Risk"
+joint = open_client(root, universe="csi1000")
+snapshot = joint.market.latest()
+diagnostics = joint.research.latest()
+market = open_product(root, universe="broad", kind="market").latest()
+```
+
+研究诊断从 0.4 开始提供，读取更早的归档时该字段不可用。私有研报目录中的 studio.html 可下载离线查看，页内历史时钟属于计算假设。正式发布时间以联合回执为准。详见 [研究台说明](V04.md)。

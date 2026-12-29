@@ -5,7 +5,54 @@ from pathlib import Path
 from datetime import timedelta
 import hashlib
 import json
+import numpy as np
 import pandas as pd
+
+# Keep this adapter standalone so the QData interpreter need not install the engine.
+TURNOVER_UNITS = {"fulla": "percentage_points", "qdata_tushare": "fraction"}
+
+
+def contract(source, weight_divisor):
+    if source is not None and source not in TURNOVER_UNITS:
+        raise ValueError("unknown turnover source")
+    if isinstance(weight_divisor, bool) or weight_divisor not in (1, 100):
+        raise ValueError("weight unit required")
+    return {
+        "version": "1.0",
+        "source": source or "quotes_only",
+        "inputs": {
+            "turnover_rate": "fraction",
+            "turnover_ratio": TURNOVER_UNITS.get(source),
+            "change_pct": "percentage_points",
+            "dv_ttm": "percentage_points",
+            "net_inflow": "CNY",
+            "amount": "CNY",
+            "market_cap": "CNY",
+            "weight": "fraction" if weight_divisor == 1 else "percentage_points",
+        },
+        "outputs": {
+            "r": "fraction",
+            "market": "fraction",
+            "weight": "fraction",
+            "turnover": "percentage_points",
+            "dividend": "fraction",
+            "cap": "CNY",
+            "amount": "1000_CNY",
+            "net_mf_amount": "10000_CNY",
+        },
+        "prices": "unadjusted, reference close on ex-date",
+        "symbol": "exchange suffix when present",
+        "membership": "effective on snapshot date, forward only, expires after 45 calendar days",
+    }
+
+
+def verify_units(frame, units):
+    for field, expected in units.items():
+        key = field + "_unit"
+        if field in frame and key in frame:
+            labels = frame.loc[frame[field].notna(), key]
+            if labels.isna().any() or (len(labels) and set(labels) != {expected}):
+                raise ValueError(f"unknown or mixed units for {field}")
 
 
 def unique(x, keys):
@@ -14,15 +61,33 @@ def unique(x, keys):
     return x
 
 
-def normalize(tables, index_code, weight_divisor):
-    if weight_divisor not in (1, 100):
-        raise ValueError("weight unit required")
+def normalize(tables, index_code, weight_divisor, *, source=None):
+    units = contract(source, weight_divisor)
+    required = {"stock_daily", "stock_valuation", "industry", "fina_indicator", "index_daily"}
+    if missing := required - tables.keys():
+        raise ValueError(f"missing datasets {sorted(missing)}")
 
     def dates(key):
         x = tables[key].copy()
+        verify_units(x, units["inputs"])
         for col in ["date", "fetch_date", "pub_date", "report_date"]:
             if col in x:
-                x[col] = pd.to_datetime(x[col]).astype("datetime64[ns]")
+                values = x[col]
+                if pd.api.types.is_numeric_dtype(values):
+                    values = values.astype("Int64").astype("string")
+                x[col] = pd.to_datetime(values, format="mixed").astype("datetime64[ns]")
+                if (x[col].notna() & x[col].ne(x[col].dt.normalize())).any():
+                    raise ValueError("intraday value in date-only column")
+        for col in ("symbol", "index_code"):
+            if col in x:
+                x[col] = (
+                    x[col]
+                    .astype("string")
+                    .str.upper()
+                    .str.replace(r"^(SH|SZ|BJ)\.(\d{6})$", r"\2.\1", regex=True)
+                )
+                if x[col].str.strip().eq("").any():
+                    raise ValueError("empty identifier")
         return x
 
     key = ["date", "symbol"]
@@ -30,9 +95,22 @@ def normalize(tables, index_code, weight_divisor):
     q = unique(quotes.loc[quotes.adjust == "none"].copy(), key)
     if q.empty:
         raise ValueError("no unadjusted observations")
-    q["r"] = q.change_pct / 100
+    changes = q.get("change_pct", pd.Series(index=q.index, dtype=float))
+    if changes.isna().any():
+        if not {"close", "pre_close"} <= set(q):
+            raise ValueError("missing daily changes and ex-date reference")
+        reference = q.pre_close.where(q.pre_close.gt(0))
+        changes = changes.fillna(100 * (q.close / reference - 1))
+    q["r"] = changes / 100
+    if not np.isfinite(q.r).all() or q.r.le(-1).any():
+        raise ValueError("invalid adjusted daily changes")
     q["amount"] = q.amount / 1000
-    q["turnover"] = q.get("turnover_rate", pd.Series(index=q.index, dtype=float)) * 100
+    q["turnover"] = (
+        pd.to_numeric(q.get("turnover_rate", pd.Series(index=q.index, dtype=float)), errors="raise").astype(
+            float
+        )
+        * 100
+    )
     v = dates("stock_valuation").rename(
         columns={"market_cap": "cap", "pb_ratio": "pb", "dv_ttm": "dividend"}
     )
@@ -46,9 +124,22 @@ def normalize(tables, index_code, weight_divisor):
         how="left",
         validate="1:1",
     )
+    if "dividend" in q:
+        q["dividend"] /= 100
+    q["turnover_source"] = np.where(q.turnover.notna(), "quotes", "missing")
     if "turnover_ratio" in q:
-        # FullA daily_basic appends the Tushare percentage field without rescaling it.
-        q["turnover"] = q.turnover.fillna(q.turnover_ratio)
+        fallback = q.turnover.isna() & q.turnover_ratio.notna()
+        if fallback.any() and source is None:
+            raise ValueError("declare valuation turnover source")
+        scale = 100 if units["inputs"]["turnover_ratio"] == "fraction" else 1
+        if fallback.any():
+            values = pd.to_numeric(q.loc[fallback, "turnover_ratio"], errors="raise").astype(float)
+            q.loc[fallback, "turnover"] = values * scale
+            q.loc[fallback, "turnover_source"] = source
+    for field in ("amount", "turnover"):
+        values = q[field].dropna()
+        if values.lt(0).any() or not np.isfinite(values).all():
+            raise ValueError("invalid " + field)
     for table, columns in [
         ("money_flow", {"net_inflow": "net_mf_amount"}),
         ("stk_limit_price", {"limit_up_price": "up_limit", "limit_down_price": "down_limit"}),
@@ -59,6 +150,7 @@ def normalize(tables, index_code, weight_divisor):
                 extra["net_mf_amount"] /= 10000
             q = q.merge(extra, on=key, how="left", validate="1:1")
     industry = dates("industry").rename(columns={"fetch_date": "date", "industry_l1": "industry"})
+    industry["industry"] = industry.industry.astype("string").str.strip().replace("", pd.NA)
     q = pd.merge_asof(
         q.sort_values("date"),
         unique(industry[key + ["industry"]], key).sort_values("date"),
@@ -90,6 +182,8 @@ def normalize(tables, index_code, weight_divisor):
     )
     bench = dates("index_daily")
     bench = bench[bench.index_code == index_code].sort_values("date")
+    if bench.empty or not np.isfinite(bench.close).all() or bench.close.le(0).any():
+        raise ValueError("invalid benchmark close")
     q["market"] = q.date.map(unique(bench, ["date"]).set_index("date").close.pct_change(fill_method=None))
     q = q[q.date > bench.date.min()].copy()
     if q.empty or q.market.isna().any():
@@ -99,6 +193,11 @@ def normalize(tables, index_code, weight_divisor):
     if "index_weight" in tables:
         w = dates("index_weight")
         w = w[w.index_code == tables["universe"]]
+        if w.empty or not np.isfinite(w.weight).all() or w.weight.lt(0).any():
+            raise ValueError("invalid index weights")
+        totals = w.groupby("date").weight.sum() / weight_divisor
+        if (totals > 1.02).any():
+            raise ValueError("inconsistent index weight unit")
         pivot = unique(w, key).pivot(index="date", columns="symbol", values="weight").sort_index()
         axis = pd.DatetimeIndex(q.date.unique()).sort_values()
         weight = (
@@ -122,7 +221,9 @@ def normalize(tables, index_code, weight_divisor):
     return q.sort_values(key).reset_index(drop=True)
 
 
-def export(root, snapshot, output, benchmark, universe=None, weight_divisor=100, analyst=False):
+def export(
+    root, snapshot, output, benchmark, universe=None, weight_divisor=100, analyst=False, source=None
+):
     from qdata import DataQuery, open_client
 
     if not snapshot or snapshot == "latest" or Path(snapshot).name != snapshot:
@@ -143,7 +244,7 @@ def export(root, snapshot, output, benchmark, universe=None, weight_divisor=100,
         sources[k] = {"rows": len(data[k]), "status": status}
     if universe:
         data["universe"] = universe
-    q = normalize(data, benchmark, weight_divisor)
+    q = normalize(data, benchmark, weight_divisor, source=source)
     target.parent.mkdir(parents=True, exist_ok=True)
     q.to_parquet(target, compression="zstd", index=False)
     with target.open("rb") as f:
@@ -156,6 +257,8 @@ def export(root, snapshot, output, benchmark, universe=None, weight_divisor=100,
         "benchmark": benchmark,
         "universe": universe or "cap_weighted",
         "weight_divisor": weight_divisor,
+        "contract": contract(source, weight_divisor),
+        "turnover_sources": q.turnover_source.value_counts().to_dict(),
         "clock": "published_date_only",
         "actual_receipts": False,
     }
@@ -169,5 +272,6 @@ if __name__ == "__main__":
         p.add_argument("--" + k, required=True)
     p.add_argument("--universe")
     p.add_argument("--weight-divisor", type=int, choices=[1, 100], default=100)
+    p.add_argument("--source", choices=list(TURNOVER_UNITS), help="valuation turnover origin")
     p.add_argument("--analyst", action="store_true")
     print(json.dumps(export(**vars(p.parse_args())), indent=2))

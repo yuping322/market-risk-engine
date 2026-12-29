@@ -123,7 +123,11 @@ def features(data):
     logr = np.log1p(r)
     vol = r.rolling(252, min_periods=210).var()
     resvar = vol - b * r.rolling(252, min_periods=210).cov(m)
+    nav = logr.cumsum()
+    complete = logr.rolling(60).count() == 60
     computed = {
+        "new_high60": (nav == nav.rolling(60).max()).astype(float).where(complete),
+        "new_low60": (nav == nav.rolling(60).min()).astype(float).where(complete),
         "beta": b,
         "beta_pool60": beta(pool, 60, 48),
         "residual_volatility": np.sqrt(resvar.clip(lower=0)),

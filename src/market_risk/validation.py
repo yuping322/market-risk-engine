@@ -38,12 +38,13 @@ def candidates(s, F, D, f, u):
     return result
 
 
-def evaluate_day(prev, actual, models, day):
+def test_books(prev):
     b = prev.x.benchmark
     size = prev.B["size"]
     groups = {
         "benchmark": b,
         "equal": np.ones(len(b)),
+        "concentrated": b.rank(method="first", ascending=False) <= 10,
         "small": size <= size.quantile(0.2),
         "large": size >= size.quantile(0.8),
         "low_beta": prev.B.beta <= prev.B.beta.quantile(0.2),
@@ -51,10 +52,23 @@ def evaluate_day(prev, actual, models, day):
     for k, group in prev.x.groupby("industry"):
         if len(group) >= 15:
             groups["sector_" + str(k)] = prev.x.industry == k
+    return groups
+
+
+def evaluate_day(prev, actual, models, day, coverage=None, unavailable="no_forecast"):
+    groups = test_books(prev)
+    b = prev.x.benchmark
     W = np.array(list(groups.values()), float)
     W /= W.sum(axis=1, keepdims=True)
     y = actual.reindex(b.index).to_numpy()
-    valid = (W @ np.isnan(y).astype(float)) < 1e-10
+    missing = W @ (~np.isfinite(y)).astype(float)
+    valid = missing < 1e-10
+    if coverage is not None:
+        for i, name in enumerate(groups):
+            reason = unavailable if not models else ("missing_returns" if not valid[i] else "ok")
+            coverage.append(dict(date=day, book=name, missing_weight=missing[i], reason=reason))
+    if not models:
+        return []
     A = W @ prev.B.to_numpy()
     y = W @ np.nan_to_num(y)
     rows = []
@@ -120,6 +134,90 @@ def evidence(study):
         result.loc[p.index, "q_bh"] = np.minimum(adjusted, 1.0)
     else:
         result["q_bh"] = np.nan
+    return result
+
+
+CANDIDATES = ("ewma", "sample", "newey_west", "eigen", "volatility", "structural")
+
+
+def calibration(study):
+    """Keep missing observations in the coverage denominator, never as zero returns."""
+    raw = study.validation[0]
+    cov = study.coverage
+    coverage, paired, tails = {}, [], {}
+    result = dict(
+        coverage=coverage,
+        paired=paired,
+        tails=tails,
+        champion="ewma",
+        holdout_sessions=60,
+        auto_promote=False,
+    )
+    if cov.empty:
+        return result
+    split = study.daily.index[-min(60, len(study.daily))]
+    for book, group in cov.groupby("book"):
+        rows = raw[raw.book.eq(book)]
+        n = len(group)
+        evaluated = int(group.reason.eq("ok").sum())
+        coverage[book] = dict(
+            expected=n,
+            evaluated=evaluated,
+            excluded=n - evaluated,
+            reasons=group.reason.value_counts().to_dict(),
+            max_missing_weight=group.missing_weight.max(),
+            excluded_sessions=group.loc[
+                group.reason.ne("ok"), ["date", "reason", "missing_weight"]
+            ].to_dict("records"),
+            by_model=rows.model.value_counts().reindex(CANDIDATES, fill_value=0).to_dict(),
+        )
+        if rows.empty:
+            continue
+        q = rows.pivot(index="date", columns="model", values="qlike").reindex(columns=CANDIDATES)
+        shared = q.dropna()
+        coverage[book]["joint_n"] = len(shared)
+        z = rows.pivot(index="date", columns="model", values="z2").reindex(shared.index)
+        for model in CANDIDATES:
+            v = rows[rows.model.eq(model)]
+            if len(v):
+                z_abs = (v.realized / v.sigma).abs()
+                tails.setdefault(book, {})[model] = dict(
+                    q95=z_abs.quantile(0.95),
+                    q99=z_abs.quantile(0.99),
+                    worst_date=v.loc[z_abs.idxmax(), "date"],
+                    max_abs_z=z_abs.max(),
+                )
+            if model == "ewma":
+                continue
+            # Same set of dates for all six models, also within each phase.
+            for stage, frame in [
+                ("full", shared),
+                ("earlier", shared.loc[shared.index < split]),
+                ("holdout", shared.loc[shared.index >= split]),
+            ]:
+                delta = frame[model] - frame.ewma
+                _, _, low, high, p = block_test(delta.to_numpy(), np.random.default_rng(29))
+                scores = z.loc[frame.index, model] if len(frame) else pd.Series(dtype=float)
+                paired.append(
+                    dict(
+                        book=book,
+                        model=model,
+                        stage=stage,
+                        n=len(frame),
+                        delta_qlike=delta.mean(),
+                        lower95=low,
+                        upper95=high,
+                        p=p,
+                        rms=np.sqrt(scores.mean()),
+                        tail2=(scores > 4).mean(),
+                        insufficient=len(frame) < 30,
+                    )
+                )
+    p = pd.Series([r["p"] for r in paired], dtype=float).dropna().sort_values()
+    if len(p):
+        q_bh = np.minimum.accumulate((p.to_numpy() * len(p) / np.arange(1, len(p) + 1))[::-1])[::-1]
+        for i, q in zip(p.index, q_bh):
+            paired[i]["q_bh"] = min(1.0, q)
     return result
 
 

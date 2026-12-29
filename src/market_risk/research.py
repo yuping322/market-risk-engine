@@ -1,7 +1,7 @@
 """Single-pass estimation, retaining only recent exposures for portfolio replay."""
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 from .model import features, snapshot, fit, covariance
@@ -21,6 +21,9 @@ class Study:
     issues: list
     returns: pd.DataFrame
     validation: tuple
+    coverage: pd.DataFrame = field(default_factory=pd.DataFrame)
+    style_history: pd.DataFrame = field(default_factory=pd.DataFrame)
+    history_gaps: list = field(default_factory=list)
 
 
 def estimate(data, days=180):
@@ -31,16 +34,55 @@ def estimate(data, days=180):
     recent = deque(maxlen=21)
     market, fac, res, industries, issues, cal = [], {}, {}, [], [], []
     validation = []
+    coverage = []
     factors, residuals = pd.DataFrame(), pd.DataFrame()
     prior = None
     risk = None
+    ret = x.r.unstack().loc[dates[-days - 1 :]]
+    # Only style history gets additional sessions. Keep all model fitting,
+    # training and calibration on the requested dates.
+    lookback = min(max(days, 256), len(dates) - 252)
+    extra, history_gaps = [], []
+    for i in range(-lookback, -days):
+        prior_day = dates[i - 1]
+        raw = x.loc[prior_day]
+        try:
+            saved = snapshot(prior_day, raw[raw.weight > 0])
+            obs, _ = observe(saved, x.loc[dates[i]])
+            extra.append({k: v for k, v in obs.items() if k.startswith("spread_")})
+        except ValueError as e:
+            history_gaps.append({"date": str(dates[i].date()), "reason": str(e)})
+            extra.append({})
     for day in dates[-days - 1 :]:
         raw = x.loc[day]
         s = snapshot(day, raw[raw.weight > 0])
         if prior is not None:
             obs, sec = observe(prior, raw)
+            # Membership known on the previous session. Compute the mean
+            # off-diagonal correlation without an asset-by-asset covariance.
+            end = len(market) + 2
+            obs["correlation"] = np.nan
+            if end >= 20:
+                values = ret.iloc[end - 20 : end].reindex(columns=prior.x.index).to_numpy()
+                eligible = np.isfinite(values).all(axis=0) & (values.std(axis=0) > 0)
+                vals = values[:, eligible]
+                count = vals.shape[1]
+                if count > 1:
+                    z = (vals - vals.mean(axis=0)) / vals.std(axis=0)
+                    obs["correlation"] = (z.sum(axis=1).var() - count) / (count * (count - 1))
             industries.append(sec.assign(date=day))
             obs.update(date=day, model_n=s.meta["model_n"], coverage=s.meta["weight_covered"])
+            # A prediction is scored independently of today's cross-sectional fit.
+            if len(market) >= 60:
+                records = []
+                try:
+                    predicted = candidates(prior, *risk[:2], factors, residuals) if risk else {}
+                    validation.extend(evaluate_day(prior, raw.r, predicted, day, records))
+                except (ValueError, np.linalg.LinAlgError) as err:
+                    issues.append({"date": str(day.date()), "candidate": str(err)})
+                    records = []
+                    evaluate_day(prior, raw.r, {}, day, records, "candidate_error")
+                coverage.extend(records)
             observed = raw.r.reindex(prior.x.index).notna()
             obs["realized_weight"] = float(prior.x.benchmark[observed].sum())
             obs["calibration_reason"] = "warmup" if len(fac) < 60 else "risk_unavailable"
@@ -50,11 +92,6 @@ def estimate(data, days=180):
                 obs.update(quality)
                 if risk is not None:
                     F, D, _ = risk
-                    try:
-                        predicted = candidates(prior, F, D, factors, residuals)
-                        validation.extend(evaluate_day(prior, raw.r, predicted, day))
-                    except (ValueError, np.linalg.LinAlgError) as err:
-                        issues.append({"date": str(day.date()), "candidate": str(err)})
                     # Do not use today's return when forecasting today's risk.
                     w = prior.x.benchmark
                     obs["calibration_reason"] = "incomplete_weight"
@@ -85,7 +122,8 @@ def estimate(data, days=180):
     daily = axes(regimes(pd.DataFrame(market).set_index("date")))
     factors = pd.DataFrame(fac).T.reindex(daily.index)
     residuals = pd.DataFrame(res).T.reindex(daily.index)
-    ret = x.r.unstack().loc[dates[-days - 1 :]]
+    history = pd.DataFrame(extra, index=dates[-lookback:-days])
+    spreads = daily.filter(regex="^spread_")
     return Study(
         recent,
         daily,
@@ -97,6 +135,9 @@ def estimate(data, days=180):
         issues,
         ret,
         summarize(validation),
+        pd.DataFrame(coverage),
+        pd.concat([history, spreads]) if extra else spreads,
+        history_gaps,
     )
 
 
@@ -119,8 +160,10 @@ def styles(study):
                 continue
             for n in [1, 5, 20]:
                 row[f"{kind}_{n}"] = s.tail(n).mean() if s.tail(n).count() == n else np.nan
-        ref = raw.rolling(5).mean()
+        full = study.style_history.get(c, raw)
+        ref = full.rolling(5).mean()
         for n in [60, 252]:
+            row[f"valid_{n}"] = int(ref.tail(n).count())
             row[f"percentile_{n}"] = ref.rolling(n).rank(pct=True).iloc[-1]
         row["conflict"] = bool(row.get("pure_5", 0) * row["spread_5"] < 0)
         rows.append(row)

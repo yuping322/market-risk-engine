@@ -9,7 +9,10 @@ import numpy as np
 import pandas as pd
 from . import __version__
 from .books import portfolios
-from .validation import diagnostics, evidence
+from .provenance import runtime
+from .checks import validate_risk
+from .validation import evidence
+from .validation import diagnostics as calibration_audit
 from .market import history, themes, indicators
 from .model import export_risk
 from .report import render
@@ -107,6 +110,7 @@ def run(
         "market_only": market_only,
         "shared": shared,
         "engine": __version__,
+        "runtime": runtime(),
         "inputs": inputs,
         "source": {p.name: digest(p) for p in sorted(Path(__file__).parent.glob("*.py"))},
     }
@@ -122,6 +126,9 @@ def run(
         "research_only": True,
     }
     data = pd.read_parquet(panel)
+    replay = "latest_revision_replay" in data
+    if replay and shared:
+        raise ValueError("latest revisions are local replay only")
     if "known_at" in data and not data.known_at.astype(str).str.contains(r"(?:Z|[+-]\d\d:?\d\d)$").all():
         raise ValueError("explicit knowledge timezone required")
     data["date"] = pd.to_datetime(data.date)
@@ -139,7 +146,7 @@ def run(
     tests = evidence(study)
     state = history(study.daily)
     cal = study.calibration
-    audit, counts = diagnostics(study.daily, study.validation[0])
+    audit, counts = calibration_audit(study.daily, study.validation[0])
     score = {
         **counts,
         "n": len(cal),
@@ -197,7 +204,11 @@ def run(
                 **head,
                 "schema_version": "market_observation/0.1",
                 "coverage": s.meta,
-                "input_clock": "supplied" if "known_at" in data else "historical_reconstruction",
+                "input_clock": "latest_revision_replay"
+                if replay
+                else "supplied"
+                if "known_at" in data
+                else "historical_reconstruction",
                 "benchmark_candidates": study.validation[1].query("book=='benchmark'").to_dict("records")
                 if len(study.validation[1])
                 else [],
@@ -208,6 +219,9 @@ def run(
                 "calibration": score,
             },
         )
+        from .diagnostics import diagnostics
+
+        dump(tmp / "research_diagnostics.json", diagnostics(study))
         if theme:
             try:
                 topics = themes(pd.read_csv(theme), study.returns)
@@ -215,8 +229,15 @@ def run(
             except (KeyError, ValueError) as e:
                 errors.append({"theme": str(e)})
         if study.risk and not market_only:
-            dump(tmp / "risk_model.json", export_risk(s, *study.risk, head))
-        if study.risk and not market_only and not shared:
+            risk = export_risk(s, *study.risk, head)
+            try:
+                checks = validate_risk(risk)
+            except ValueError as exc:
+                errors.append({"risk": str(exc)})
+            else:
+                dump(tmp / "risk_check.json", checks)
+                dump(tmp / "risk_model.json", risk)
+        if (tmp / "risk_model.json").exists() and not shared:
             try:
                 accounts = (
                     pd.read_csv(positions, dtype={"book": str, "symbol": str}, parse_dates=["date"])

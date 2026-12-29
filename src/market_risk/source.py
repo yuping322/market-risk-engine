@@ -24,7 +24,11 @@ def financial(path, dates):
     x = pd.read_parquet(path, columns=["pub_date", "stat_date", *fields]).dropna(
         subset=["pub_date", "stat_date"]
     )
-    x = x.sort_values(["pub_date", "stat_date"])
+    for name in ["pub_date", "stat_date"]:
+        x[name] = pd.to_datetime(x[name].astype(str), format="mixed")
+    x = x.drop_duplicates().sort_values(["pub_date", "stat_date"])
+    if x.duplicated(["pub_date", "stat_date"]).any():
+        raise ValueError("ambiguous financial revisions")
     x = x[x.stat_date <= x.pub_date]
     x = x[x.stat_date == x.stat_date.cummax()]
     x = x.drop_duplicates("pub_date", keep="last").set_index("pub_date")
@@ -77,6 +81,8 @@ def prepare(root, output, start, end, universe="csi1000"):
         q["dividend"] = dividends(base / "dividend" / name, dates, q.close)
         basics = _daily(base / "daily_basic" / name, ["total_mv", "pe_ttm", "pb", "turnover_rate_f"], dates)
         q = q.join(basics.rename(columns={"total_mv": "cap", "turnover_rate_f": "turnover"}))
+        # Tushare total_mv is in ten thousand yuan. Canonical cap is yuan.
+        q["cap"] *= 10000
         q = q.join(financial(base / "fina_indicator" / name, dates))
         q = q.join(_daily(base / "moneyflow" / name, ["net_mf_amount"], dates))
         q = q.join(_daily(base / "stk_limit" / name, ["up_limit", "down_limit"], dates))
@@ -111,6 +117,21 @@ def prepare(root, output, start, end, universe="csi1000"):
     panel.to_parquet(output, index=False, compression="zstd")
     meta = {
         "profile": universe,
+        "clock": "published_date_only",
+        "actual_receipts": False,
+        "contract": {
+            "version": "1.0",
+            "source": "qsearch_tushare",
+            "inputs": {"total_mv": "10000_CNY", "turnover_rate_f": "percentage_points"},
+            "outputs": {
+                "cap": "CNY",
+                "turnover": "percentage_points",
+                "r": "fraction",
+                "amount": "1000_CNY",
+                "net_mf_amount": "10000_CNY",
+                "dividend": "fraction",
+            },
+        },
         "requested_symbols": len(symbols),
         "absent_files": absent,
         "sessions": len(dates),

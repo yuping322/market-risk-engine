@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name="market-risk-engine"
-version="0.3.0"
+version="0.4.0"
 description="Daily equity market diagnostics and portfolio risk research"
 requires-python=">=3.11"
 dependencies=["numpy>=1.26","pandas>=2.2,<3","pyarrow>=15","quant-core @ git+https://github.com/yuping322/quant-core.git@6dbe3f677045c0a8dec0e05a2ebc2a66fc53ce0f"]

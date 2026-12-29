@@ -1,5 +1,7 @@
 # 依赖关系和跨项目升级方案
 
+> 以下为 0.3 规划与历史核查基线。已实施的模块、验证结果和剩余条件见 [0.4 研究版](V04.md)。
+
 [回到路线图](ROADMAP.md) · [当前运行手册](CLOUD.md) · [安装依赖](../pyproject.toml) · [云端约束](../tools/cloud-constraints.txt)
 
 本文以 [market-risk-engine 0.3.0 · f3fa501](https://github.com/yuping322/market-risk-engine/commit/f3fa501ebdfa6804f6fe50097eab3b177585ec33) 为检查基线。第 1–3 节说明当前行为和本次检查，第 4–7 节是待开发的机制。可用版本以提交号、数据快照和接口版本共同标识。

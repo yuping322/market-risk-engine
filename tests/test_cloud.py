@@ -50,6 +50,7 @@ def test_publish_and_clients(tmp_path, shared):
     day = c.market.latest()["as_of"][:10]
     assert len(c.market.history(day, day)) == 1
     assert c.styles.latest()
+    assert c.research.latest()["schema_version"] == "research_diagnostics/1.0"
     assert len(c.industries.latest()) == 4
     r = open_client(store.root, universe="csi1000").risk.latest()
     assert r["extensions"]["research_only"] and r["schema_version"] == "risk_model/2.0"

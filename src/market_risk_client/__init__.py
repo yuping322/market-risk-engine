@@ -156,7 +156,7 @@ class Client:
         if not self.records or (release_id and self.records[-1]["id"] != release_id):
             raise LookupError("no visible release")
         self.record = self.records[-1]
-        for name in ("market", "risk", "styles", "industries"):
+        for name in ("market", "risk", "styles", "industries", "research"):
             setattr(self, name, Dataset(self, name))
 
     def load(self, record, name, historical=False):
@@ -179,11 +179,14 @@ class Client:
             raise ValueError("stale release")
         kind = {
             "risk": "risk_model.json",
+            "research": "research_diagnostics.json",
             "market": "market_snapshot.json",
             "styles": "market_snapshot.json",
             "industries": "industry_rotation.parquet",
         }[name]
         key = record["path"].rsplit("/", 1)[0] + "/" + self.prefix + kind
+        if key not in meta["files"]:
+            raise LookupError("dataset unavailable for this release")
         file = self.store.fetch(key, meta["files"][key])
         if name == "industries":
             import pandas as pd
@@ -194,7 +197,10 @@ class Client:
             return frame
         data = json.loads(file.read_bytes())
         if (
-            data["schema_version"] != ("risk_model/2.0" if name == "risk" else "market_observation/0.1")
+            data["schema_version"]
+            != {"risk": "risk_model/2.0", "research": "research_diagnostics/1.0"}.get(
+                name, "market_observation/0.1"
+            )
             or data["as_of"][:10] != meta["day"]
             or data["known_at"] != meta["known_at"]
             or data["valid_until"] != meta["valid_until"]
@@ -209,3 +215,21 @@ class Client:
 
 def open_client(root="gdrive:Shared_Quant_Market_Risk", **kwargs):
     return Client(root, **kwargs)
+
+
+def product_root(root, universe, kind):
+    if universe not in ("broad", "csi1000") or kind not in ("market", "risk"):
+        raise ValueError("unknown product")
+    return str(root).rstrip("/") + f"/products/{universe}/{kind}"
+
+
+def open_product(root, *, universe, kind, as_of=None, release_id=None, cache=None):
+    """Select one independent stream. Only open_client guarantees a joint release."""
+    client = Client(
+        product_root(root, universe, kind),
+        universe=universe,
+        as_of=as_of,
+        release_id=release_id,
+        cache=cache,
+    )
+    return Dataset(client, kind)

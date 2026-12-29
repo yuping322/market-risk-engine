@@ -5,11 +5,13 @@ import numpy as np
 import pandas as pd
 from quant_core.risk import scenario_returns, stress_pnl
 from .model import STYLES
+from .book_stress import capacity, history_tail, pair_metrics, reverse_stress, correlation_stress
 
 SHOCKS = {
     "防御": {"beta": -0.01, "size": 0.008, "momentum": -0.004},
     "小盘反弹": {"beta": 0.008, "size": -0.01, "momentum": 0.006},
     "动量反转": {"momentum": -0.02},
+    "Beta反转": {"beta": 0.02},
     "全市场下跌": {"country": -0.05},
 }
 
@@ -117,20 +119,24 @@ def diagnose(s, w, F, D, shocks, capital):
             "absolute": stress_pnl(w.to_numpy(), asset),
             "effects": (active * vec).loc[list(shock)].to_dict(),
         }
-    # Source amount is in CNY thousands. Use a configurable book size and 10% participation.
-    days = (w * capital) / (s.x.adv20.where(s.x.adv20 > 0) * 1000 * 0.1)
-    liquidation = []
-    for multiplier in (1.0, 0.5, 0.25):
-        capacity = s.x.adv20.where(s.x.adv20 > 0, 0) * 1000 * 0.1 * multiplier
-        for horizon in [1, 3, 5, 10]:
-            left = (w * capital - horizon * capacity).clip(lower=0)
-            liquidation.append(
-                {
-                    "volume_fraction": multiplier,
-                    "sessions": horizon,
-                    "unliquidated_weight": float(left.sum() / capital),
-                }
-            )
+    days, reason, grid = capacity(s.x, w, capital)
+    liquidation = [
+        {"volume_fraction": row["volume_fraction"], "sessions": int(n), "unliquidated_weight": left}
+        for row in grid
+        if row["participation"] == 0.10
+        for n, left in row["remaining"].items()
+    ]
+    top = w.idxmax()
+    sector = w.groupby(s.x.industry).sum().idxmax()
+    trapped = w[top]
+    scenarios = {
+        "issuer": top,
+        "halt_weight": trapped,
+        "three_down_days_loss": trapped * (1 - 0.9**3),
+        "industry": sector,
+        "industry_gap_loss": w[s.x.industry == sector].sum() * 0.1,
+    }
+    covariance = B @ (F @ v) + D * w
     notes = []
     if w.max() > 0.1:
         notes.append("单股权重超过 10%")
@@ -139,7 +145,7 @@ def diagnose(s, w, F, D, shocks, capital):
     if days.max() > 5:
         notes.append("按日成交额 10% 估算，部分持仓变现超过 5 日")
     if days[w > 0].isna().any():
-        notes.append("部分持仓无有效成交额")
+        notes.append("部分持仓无有效成交额或处于停牌、跌停状态")
     security = pd.DataFrame(
         {
             "weight": w,
@@ -147,6 +153,9 @@ def diagnose(s, w, F, D, shocks, capital):
             "active": h,
             "specific_var": specific,
             "days_to_exit": days,
+            "blocked_reason": reason,
+            "marginal_risk": covariance / total if total > 0 else np.nan,
+            "absolute_var_contribution": w * covariance,
             "industry": s.x.industry,
             "active_var_contribution": h * (B @ (F @ active) + D * h),
         }
@@ -159,7 +168,11 @@ def diagnose(s, w, F, D, shocks, capital):
         "factor_variance_contributions": contrib.to_dict(),
         "specific_variance": specific.sum(),
         "effective_names": 1 / (w @ w),
-        "max_exit_days": days.max(),
+        "max_exit_days": days.max() if not days[w > 0].isna().any() else None,
+        "capacity": grid,
+        "concentration_stress": scenarios,
+        "reverse_stress": {"absolute": reverse_stress(v, F), "active": reverse_stress(active, F)},
+        "correlation_stress": correlation_stress(F, D, w, v),
         "stress": stress,
         "alerts": notes,
         "liquidation": liquidation,
@@ -190,6 +203,7 @@ def portfolios(study, holdings=None, custom=None, capital=1e7):
     stocks = []
     for name, w in books.items():
         info, sec = diagnose(now, w, F, D, shocks, capital)
+        info["tail"] = history_tail(pd.Series(info["absolute_exposure"]), study.factors)
         for key, shock in shocks.items():
             sec["active_" + key] = (
                 now.B @ pd.Series(shock).reindex(now.B.columns, fill_value=0)
@@ -218,7 +232,14 @@ def portfolios(study, holdings=None, custom=None, capital=1e7):
         fa = now.B.T @ va
         fb = now.B.T @ vb
         corr = (fa @ F @ fb + (va * vb) @ D) / (by_name[a]["daily_risk"] * by_name[b]["daily_risk"])
-        overlaps.append({"books": [a, b], "overlap": np.minimum(va, vb).sum(), "risk_correlation": corr})
+        overlaps.append(
+            {
+                "books": [a, b],
+                "overlap": np.minimum(va, vb).sum(),
+                "risk_correlation": corr,
+                **pair_metrics(now, va, vb, F, D, STYLES),
+            }
+        )
     return {
         "synthetic_weights": holdings is None,
         "capital_cny": capital,

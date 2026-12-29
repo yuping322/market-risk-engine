@@ -71,7 +71,13 @@ def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, r
         raise ValueError("both universes required")
     if stage.exists():
         raise FileExistsError(stage)
+    from .products import gate
+    from market_risk.studio import studio
+
     day = None
+    warnings = []
+    runtime = {}
+    quality = {}
     docs = []
     summary = {}
     ids = {}
@@ -98,15 +104,16 @@ def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, r
         dest.mkdir(parents=True, exist_ok=True)
         obs = json.loads((source / "market_snapshot.json").read_bytes())
         risk = json.loads((source / "risk_model.json").read_bytes())
-        metrics = obs["metrics"]
-        if (
-            metrics["coverage"] < 0.9
-            or metrics["realized_weight"] < 0.95
-            or len(obs["indicators"]) != 6
-            or risk["extensions"]["sample_days"] < 60
-            or metrics["state"] == "预热"
-        ):
-            raise ValueError("quality gate")
+        gate(obs, risk)
+        runtime[key] = m["runtime"]
+        receipt = source.parent / (key + ".source.json")
+        if receipt.exists():
+            quality[key] = json.loads(receipt.read_text())
+            if (
+                quality[key].get("sha256") != m["inputs"]["panel"]
+                or quality[key].get("snapshot") != snapshot
+            ):
+                raise ValueError("receipt mismatch")
         if mode != "backfill":
             if timestamp(m["as_of"]) > known or deadline <= known:
                 raise ValueError("invalid publication window")
@@ -115,6 +122,27 @@ def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, r
             obs["clock"] = "computed_at"
         obs.update(universe=key, source_snapshot=snapshot)
         risk["extensions"].update(source_snapshot=snapshot, universe=key)
+        for artifact in ("research_diagnostics.json", "risk_check.json"):
+            if artifact in m["files"]:
+                if artifact == "research_diagnostics.json":
+                    diagnostic = json.loads((source / artifact).read_bytes())
+                    diagnostic.update(
+                        {
+                            k: obs[k]
+                            for k in (
+                                "as_of",
+                                "known_at",
+                                "valid_until",
+                                "run_id",
+                                "universe",
+                                "source_snapshot",
+                                "clock",
+                            )
+                        }
+                    )
+                    dump(dest / artifact, diagnostic)
+                else:
+                    shutil.copyfile(source / artifact, dest / artifact)
         dump(dest / "market_snapshot.json", obs)
         dump(dest / "risk_model.json", risk)
         dump(dest / "regime.json", obs["regime"])
@@ -168,20 +196,25 @@ def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, r
             contents = contents.replace("历史回放　/", "收盘研究　/")
         html.write_text(contents)
         if render_pdf:
-            subprocess.run(
-                [
-                    "google-chrome",
-                    "--headless",
-                    "--disable-gpu",
-                    "--no-pdf-header-footer",
-                    "--print-to-pdf=" + str(html.with_suffix(".pdf").resolve()),
-                    html.resolve().as_uri(),
-                ],
-                check=True,
-                timeout=90,
-            )
-            if not html.with_suffix(".pdf").read_bytes().startswith(b"%PDF"):
-                raise ValueError("PDF rendering failed")
+            try:
+                subprocess.run(
+                    [
+                        "google-chrome",
+                        "--headless",
+                        "--disable-gpu",
+                        "--no-pdf-header-footer",
+                        "--print-to-pdf=" + str(html.with_suffix(".pdf").resolve()),
+                        html.resolve().as_uri(),
+                    ],
+                    check=True,
+                    timeout=90,
+                )
+                if not html.with_suffix(".pdf").read_bytes().startswith(b"%PDF"):
+                    raise ValueError("PDF rendering failed")
+            except (OSError, ValueError, subprocess.SubprocessError):
+                html.with_suffix(".pdf").unlink(missing_ok=True)
+                warnings.append(key + "/pdf_unavailable")
+    studio([f"全市场={runs['broad']}", f"中证 1000={runs['csi1000']}"], html.parent / "studio.html")
     md = f"# 市场研究　{day}\n\n快照 `{snapshot}`　版本 `{release_id}`　研究用途\n\n" + "\n".join(docs)
     save(html.parent / "market.md", md)
     data = {
@@ -193,6 +226,8 @@ def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, r
         "id": release_id,
         "research_only": True,
         "universes": summary,
+        "warnings": warnings,
+        "mode": mode,
     }
     dump(html.parent / "market.json", data)
     ops = stage / "operations" / (release_id + ".json")
@@ -200,6 +235,9 @@ def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, r
     dump(ops, {k: v for k, v in data.items() if k != "universes"})
     meta = {
         "schema": "mre-release/1",
+        "event": os.environ.get("GITHUB_EVENT_NAME"),
+        "workflow_run": os.environ.get("GITHUB_RUN_ID"),
+        "repository": os.environ.get("GITHUB_REPOSITORY"),
         "id": release_id,
         "day": day,
         "source": snapshot,
@@ -209,6 +247,9 @@ def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, r
         "research_only": True,
         "runs": ids,
         "inputs": input_hashes,
+        "runtime": runtime,
+        "quality": quality,
+        "warnings": warnings,
         "revision": revision,
         "mode": mode,
         "files": {p.relative_to(stage).as_posix(): sha(p) for p in stage.rglob("*") if p.is_file()},

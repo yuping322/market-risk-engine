@@ -1,0 +1,76 @@
+{
+  "factor-portfolio-engine": {
+    "views": [
+      "risk"
+    ],
+    "stage": "reader",
+    "research_only": true
+  },
+  "alpha-governor": {
+    "views": [
+      "market",
+      "styles"
+    ],
+    "stage": "view",
+    "research_only": true
+  },
+  "factor-evaluation": {
+    "views": [
+      "styles",
+      "market"
+    ],
+    "stage": "view",
+    "research_only": true
+  },
+  "strategy-evaluation": {
+    "views": [
+      "market",
+      "industries"
+    ],
+    "stage": "view",
+    "research_only": true
+  },
+  "strategy-builder": {
+    "views": [
+      "market",
+      "styles",
+      "industries"
+    ],
+    "stage": "view",
+    "research_only": true
+  },
+  "short-alpha-admission": {
+    "views": [
+      "market",
+      "risk"
+    ],
+    "stage": "view",
+    "research_only": true
+  },
+  "etf-strategy-admission": {
+    "views": [
+      "market",
+      "industries"
+    ],
+    "stage": "view",
+    "research_only": true
+  },
+  "qsearch": {
+    "views": [
+      "market",
+      "styles",
+      "industries",
+      "risk"
+    ],
+    "stage": "view",
+    "research_only": true
+  },
+  "equity-valuation-risk": {
+    "views": [
+      "risk",
+      "industries"
+    ],
+    "stage": "view",
+    "research_only": true
+  }
+}

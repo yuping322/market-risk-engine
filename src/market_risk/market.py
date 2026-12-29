@@ -52,13 +52,26 @@ def observe(prev, raw):
         sector.n - 1
     ).replace(0, np.nan)
     sector["excess"] = sector.ret - y.mean()
+    sector["leader_contribution"] = frame.groupby("industry").r.max() / sector.n
+    sector["turnover"] = today.turnover.groupby(x.industry).median()
+    sector["net_flow"] = today.net_mf_amount.groupby(x.industry).sum(min_count=1)
+    sector["flow_n"] = today.net_mf_amount.groupby(x.industry).count()
+    for key in ("new_high60", "new_low60"):
+        if key in today:
+            sector[key] = today[key].groupby(x.industry).mean()
     lim = today.up_limit.notna() & today.down_limit.notna() & today.close.notna()
     flow = today.net_mf_amount
     info = dict(
         shibor_1w=today.shibor_1w.mean(),
         n=len(y),
+        prior_n=len(prev.x),
+        prior_universe=prev.meta["universe"],
+        observed_weight=x.benchmark.sum(),
+        dropped_from_pool=int((today.weight == 0).sum()),
+        reference_index=raw.market.mean(),
+        tracking_gap=(w @ y - raw.market.mean()) if len(y) else np.nan,
         equal=y.mean(),
-        benchmark=w @ y,
+        benchmark=w @ y if len(y) else np.nan,
         median=y.median(),
         breadth=(y > 0).mean(),
         dispersion=sector.ret.std(),
@@ -131,6 +144,7 @@ def regimes(frame):
     defense = surprise(df.spread_defense)
     df["low_beta_z"] = beta
     df["smb_z"] = small
+    df["reversal_z"], df["momentum_z"], df["defense_z"] = rev, trend, defense
     df["rotation"] = np.select(
         [
             beta.isna() | small.isna(),
@@ -216,7 +230,7 @@ def history(df):
             }
         )
     windows = {}
-    for n in (5, 10, 20):
+    for n in (1, 5, 10, 20):
         future = np.expm1(np.log1p(df.benchmark).rolling(n).sum().shift(-n))
         indices = []
         for j in np.flatnonzero(valid & state.ne(state.shift()) & future.notna()):
@@ -247,6 +261,9 @@ def rotation(days):
     x["rank"] = x.groupby("date").ret.rank(ascending=False, method="min")
     x["rank_change5"] = g["rank"].shift(5) - x["rank"]
     x["share_change5"] = x.share - g.share.shift(5)
+    x["turnover_percentile60"] = g.turnover.transform(lambda v: v.rolling(60).rank(pct=True))
+    x["breadth5"] = g.breadth.transform(lambda v: v.rolling(5).mean())
+    x["positive_days5"] = g.ret.transform(lambda v: (v > 0).rolling(5).sum())
     for k in (5, 20):
         x[f"ret{k}"] = g.ret.transform(lambda a: np.expm1(np.log1p(a).rolling(k).sum()))
     return x.sort_values(["date", "rank"])
@@ -278,7 +295,10 @@ def themes(members, observations):
         )
     if not parts:
         raise ValueError("no dated theme coverage")
-    return pd.concat(parts, ignore_index=True)
+    out = pd.concat(parts, ignore_index=True)
+    out["unknown"] = out.members - out.n
+    out["overlap_rate"] = out.overlap / out.members
+    return out
 
 
 def indicators(study):
@@ -299,7 +319,7 @@ def indicators(study):
         "breadth": d.breadth,
         "liquidity": d.turnover,
         "crowding": d.concentration,
-        "correlation": pd.Series(values, dtype=float),
+        "correlation": d.get("correlation", pd.Series(values, dtype=float)),
     }
     measures = {}
     for key, v in series.items():

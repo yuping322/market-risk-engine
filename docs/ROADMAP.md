@@ -1,5 +1,7 @@
 # A 股市场与组合风险研究路线图
 
+> 以下为 0.3 规划与历史核查基线。已实施的模块、验证结果和剩余条件见 [0.4 研究版](V04.md)。
+
 **规划基线为 0.3.0，代码提交 [f3fa501](https://github.com/yuping322/market-risk-engine/commit/f3fa501ebdfa6804f6fe50097eab3b177585ec33)。** 下文从 0.4 起是建议开发顺序和验收条件。本次只做了基线检查与隔离对照，未切换依赖、模型或交易流程。
 
 [依赖与升级方案](DEPENDENCIES.md) · [当前运行说明](CLOUD.md) · [原设计](market-risk-engine.md) · [本地验收](LOCAL.md) · [旧能力迁移表](migration-status.csv)

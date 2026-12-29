@@ -1,10 +1,12 @@
 # market-risk-engine
 
-A 股市场风格与组合风险分析 · 0.3.0
+A 股市场风格与组合风险分析 · 0.4.0
+
+**[研究台与本版验收](docs/V04.md)** · [数据](docs/DATA.md) · [风格、状态与风险](docs/RESEARCH.md) · [组合与账本](docs/PORTFOLIO.md) · [运行验收](docs/SERVICE.md) · [旧输入逐项处置](docs/factor-disposition.csv)
 
 **[查看最新日报](https://github.com/yuping322/market-risk-engine/blob/reports/latest/market.md)** · [日报归档](https://github.com/yuping322/market-risk-engine/tree/reports/daily) · [周报](https://github.com/yuping322/market-risk-engine/tree/reports/weekly) · [月报](https://github.com/yuping322/market-risk-engine/tree/reports/monthly) · [运行状态](https://github.com/yuping322/market-risk-engine/blob/reports/latest/status.json) · [Actions](https://github.com/yuping322/market-risk-engine/actions)
 
-**[下一轮开发与长期路线图](docs/ROADMAP.md)** · [项目依赖、兼容性实测与升级方案](docs/DEPENDENCIES.md)
+**[长期路线图](docs/ROADMAP.md)** · [项目依赖、兼容性实测与升级方案](docs/DEPENDENCIES.md)
 
 [云端运行与下游接入手册](docs/CLOUD.md) · [只读客户端](src/market_risk_client) · [验收测试](tests/test_cloud.py)
 

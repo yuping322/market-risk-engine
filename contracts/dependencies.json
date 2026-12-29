@@ -1,0 +1,51 @@
+{
+  "quant-core": {
+    "role": "runtime",
+    "revision": "6dbe3f677045c0a8dec0e05a2ebc2a66fc53ce0f",
+    "contract": "1.0.2",
+    "paths": [
+      "src/quant_core/",
+      "pyproject.toml",
+      "contracts/",
+      "schemas/",
+      "tools/",
+      ".github/workflows/"
+    ],
+    "probe": "python -m tools.compatibility",
+    "evidence": "docs/DEPENDENCIES.md",
+    "candidates": {
+      "2.0.0": "20244b48b6d54d43bb3f12a463eb6af726a792f8",
+      "3.0.0a1": "193f117f809245f9b663a14a931f2237daef8295"
+    }
+  },
+  "quant-data-platform": {
+    "role": "source",
+    "revision": "6796db5548708d3ba62dc0a24d78b2a8dae7c029",
+    "contract": "QData / FullA",
+    "paths": [
+      "src/",
+      "pyproject.toml",
+      "contracts/",
+      "schemas/",
+      "tools/",
+      ".github/workflows/"
+    ],
+    "probe": "python -m pytest tests -k 'qdata or lake'",
+    "evidence": "docs/DEPENDENCIES.md"
+  },
+  "factor-portfolio-engine": {
+    "role": "consumer",
+    "revision": "99678375968aa7d495d8e6f1a8af50608a9b4d22",
+    "contract": "risk_model/2.0",
+    "paths": [
+      "src/fpe/",
+      "pyproject.toml",
+      "contracts/",
+      "schemas/",
+      "tools/",
+      ".github/workflows/"
+    ],
+    "probe": "python tools/verify_fpe.py RUN/risk_model.json",
+    "evidence": "docs/DEPENDENCIES.md"
+  }
+}

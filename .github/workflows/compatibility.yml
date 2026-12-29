@@ -1,0 +1,45 @@
+name: Dependency replay
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '27 2 1 * *'
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    strategy:
+      fail-fast: false
+      matrix:
+        core: ['2.0.0', '3.0.0a1']
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CANDIDATE: ${{ matrix.core }}
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Replay supported release
+        run: |
+          python -m pip install -c tools/cloud-constraints.txt -e '.[dev]'
+          python -m tools.compatibility --out local/reference
+      - name: Replay reviewed candidate in separate environment
+        run: |
+          sha=$(python -c 'import os; from tools.dependencies import registry; print(registry()["quant-core"]["candidates"][os.environ["CANDIDATE"]])')
+          python -m venv local/trial
+          local/trial/bin/python -m pip install -r tools/cloud-constraints.txt pytest "git+https://github.com/yuping322/quant-core.git@$sha"
+          PYTHONPATH=src:. local/trial/bin/python -m tools.compatibility --out local/candidate
+          python -m tools.compatibility --compare local/reference local/candidate | tee comparison.json
+          PYTHONPATH=src:. local/trial/bin/python -m pytest -q
+        shell: bash
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: diff-${{ matrix.core }}
+          path: comparison.json
+          retention-days: 60

@@ -35,10 +35,27 @@ def main():
 
     a = command("assemble", assemble, "按公布与到达双时点合并修订记录", "panel output")
     a.add_argument("--append")
+    a.add_argument("--latest", action="store_true")
+    a.add_argument("--verify-full", action="store_true")
+    a.add_argument("--horizon", type=int, default=509)
+    from .universes import build_universe
+
+    command(
+        "universe", build_universe, "构建可见的历史成分与跟踪对照", "panel weights benchmark output index"
+    )
     a = command("reconcile", reconcile, "现金、成交、持仓与净值独立对账", "root out")
     a.add_argument("--tolerance", type=float, default=0.01)
     a.add_argument("--fee-bps", type=float)
-    command("expand", expand, "按披露时点穿透 ETF 并保留未知权重", "positions components output")
+    a.add_argument("--panel")
+    a.add_argument("--start")
+    a.add_argument("--end")
+    a = command("expand", expand, "按披露时点穿透 ETF 并保留未知权重", "positions components output")
+    a.add_argument("--audit")
+    from .studio import studio
+
+    a = command("studio", studio, "生成可离线查询的研究台", "out")
+    a.add_argument("--runs", nargs="+", required=True)
+    a.add_argument("--cutoff")
     a = command("daily", daily, "本地幂等日更", "panel store asof")
     for name in ["positions", "theme", "scenarios"]:
         a.add_argument("--" + name)
