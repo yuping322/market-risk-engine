@@ -111,6 +111,30 @@ class Dataset:
         return [self.client.load(selected[day], self.name, historical=True) for day in sorted(selected)]
 
 
+def validate_index(index):
+    records = index.get("releases")
+    if index.get("schema") != "mre-index/1" or not isinstance(records, list) or not records:
+        raise ValueError("invalid release index")
+    seen = set()
+    previous = None
+    for item in records:
+        day = date.fromisoformat(item["day"])
+        stamp = timestamp(item["published_at"])
+        key = item["id"]
+        if (
+            not re.fullmatch(r"[A-Za-z0-9_-]+", key)
+            or key in seen
+            or item["path"] != f"releases/{day:%Y/%m/%d}/{key}/manifest.json"
+            or not re.fullmatch("[0-9a-f]{64}", item["sha256"])
+            or (previous and (previous[0] > day or previous[1] >= stamp))
+        ):
+            raise ValueError("invalid or unordered release index")
+        seen.add(key)
+        previous = day, stamp
+    if index.get("current") != records[-1]["id"]:
+        raise ValueError("invalid current release")
+
+
 class Client:
     def __init__(self, root, *, as_of=None, release_id=None, cache=None, universe="broad"):
         self.store = Store(root, cache)
@@ -122,8 +146,7 @@ class Client:
         if self.fixed and self.fixed > now:
             raise ValueError("future cutoff")
         index = json.loads(self.store.read("CURRENT.json"))
-        if index["schema"] != "mre-index/1" or index["current"] != index["releases"][-1]["id"]:
-            raise ValueError("invalid release index")
+        validate_index(index)
         self.records = []
         for item in index["releases"]:
             if timestamp(item["published_at"]) <= (self.fixed or now):
@@ -144,7 +167,11 @@ class Client:
             or meta["id"] != record["id"]
             or meta["day"] != record["day"]
             or meta["status"] != "verified"
-            or not meta["research_only"]
+            or meta["research_only"] is not True
+            or meta["mode"] != "daily"
+            or meta["revision"] != record["revision"]
+            or meta["source"] != record["source"]
+            or timestamp(record["published_at"]) >= timestamp(meta["valid_until"])
             or timestamp(meta["known_at"]) > timestamp(record["published_at"])
         ):
             raise ValueError("invalid release")
@@ -161,7 +188,10 @@ class Client:
         if name == "industries":
             import pandas as pd
 
-            return pd.read_parquet(file)
+            frame = pd.read_parquet(file)
+            if frame.empty or not frame.date.eq(meta["day"]).all():
+                raise ValueError("invalid industry dates")
+            return frame
         data = json.loads(file.read_bytes())
         if (
             data["schema_version"] != ("risk_model/2.0" if name == "risk" else "market_observation/0.1")
@@ -170,6 +200,8 @@ class Client:
             or data["valid_until"] != meta["valid_until"]
             or data.get("extensions", data)["run_id"] != meta["runs"][self.prefix or "broad"]
             or data.get("extensions", data)["research_only"] is not True
+            or data.get("extensions", data)["universe"] != (self.prefix.rstrip("/") or "broad")
+            or data.get("extensions", data)["source_snapshot"] != meta["source"]
         ):
             raise ValueError("invalid contract")
         return data["style"] if name == "styles" else data

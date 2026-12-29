@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, date
 from zoneinfo import ZoneInfo
 from pathlib import Path
+import os
 import json
 import statistics
 import math
@@ -75,7 +76,7 @@ def fetch(code):
             prices = {date.fromisoformat(x[0]): float(x[2]) for x in rows}
             if len(prices) == len(rows) and all(p > 0 and math.isfinite(p) for p in prices.values()):
                 return prices
-        except (OSError, ValueError, KeyError, TypeError, IndexError):
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
             continue
     return {}
 
@@ -100,7 +101,7 @@ def calculate(prices, now):
             "vol20": statistics.stdev(changes[-20:]),
             "from_high": p[-1] / max(p[-20:]) - 1,
         }
-    if "sh000852" not in result or len(result) < 3:
+    if "sh000300" not in result or "sh000852" not in result or len(result) < 3:
         raise ValueError("missing aligned index data")
     return axis[-1].isoformat(), result
 
@@ -110,15 +111,21 @@ def brief(root, period="daily"):
     with ThreadPoolExecutor(4) as pool:
         prices = dict(zip(CODES, pool.map(fetch, CODES)))
     day, rows = calculate(prices, now)
+    if period == "monthly" and os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+        if day[:7] != now.strftime("%Y-%m") or (Path(root) / "monthly" / (day[:7] + ".md")).exists():
+            print("No new monthly index bulletin due.")
+            return
     prior = Path(root) / "latest/market.json"
-    if prior.exists():
+    if prior.exists() and period == "daily":
         last = json.loads(prior.read_text())
         if last["day"] > day or (last["day"] == day and last["status"] == "verified"):
             raise ValueError("refuse to overwrite a newer or verified report")
         if (
             period == "daily"
             and last["day"] == day
+            and last.get("format_version") == 2
             and last.get("indices") == rows
+            and (Path(root) / "latest/status.json").is_file()
             and json.loads((Path(root) / "latest/status.json").read_text())["status"] == "index_only"
         ):
             print((Path(root) / "latest/market.md").read_text())
@@ -128,7 +135,7 @@ def brief(root, period="daily"):
     lines = [
         f"# {day}　{label} · 公开指数版",
         "",
-        "> 仅供研究。Drive 尚未配置，个股风格、行业、风险模型及校准结果暂缺。下游请勿将本页用作完整模型。",
+        "> 仅供研究。本页使用公开指数行情。个股风格、行业分析与风险模型仅在独立的 Drive 研究流程中生成。",
         "",
         f"中证 1000 当日相对沪深 300 为 **{delta * 100:+.2f} 个百分点**。以下按当日涨跌幅排序。",
         "",
@@ -162,6 +169,7 @@ def brief(root, period="daily"):
         md,
         {
             "schema": "index-brief/1",
+            "format_version": 2,
             "day": day,
             "indices": rows,
             "status": "index_only",
@@ -172,3 +180,10 @@ def brief(root, period="daily"):
         period,
     )
     print(md)
+
+
+if __name__ == "__main__":
+    mode = os.environ["MODE"]
+    if mode not in ("daily", "weekly", "monthly"):
+        raise ValueError("unknown public report")
+    brief(Path("reports"), mode)

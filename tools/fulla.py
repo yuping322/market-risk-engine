@@ -70,8 +70,13 @@ class Lake:
 
     def calendar(self, now):
         frame = self.read("trading_calendar")
-        opened = frame.is_trading_day.astype(str).str.lower().isin(["1", "true", "1.0"])
+        flags = frame.is_trading_day.astype(str).str.lower()
+        if not flags.isin(["1", "true", "1.0", "0", "false", "0.0"]).all():
+            raise ValueError("invalid calendar flag")
+        opened = flags.isin(["1", "true", "1.0"])
         days = pd.to_datetime(frame.date.astype(str), format="mixed")
+        if days.isna().any() or opened.groupby(days).nunique().gt(1).any():
+            raise ValueError("ambiguous calendar dates")
         sessions = sorted(set(days[opened & (days.dt.weekday < 5)].dt.strftime("%Y-%m-%d")))
         cutoff = (now if now.hour >= 16 else now - timedelta(days=1)).date().isoformat()
         closed = [s for s in sessions if s <= cutoff]

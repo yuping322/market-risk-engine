@@ -4,7 +4,7 @@ from datetime import date, datetime
 from pathlib import Path
 import os
 import tempfile
-from .brief import TZ, brief, save, post
+from .brief import TZ, save
 
 
 def targets(mode, closed, start, end, manual):
@@ -29,21 +29,13 @@ def main():
     preview = os.environ.get("PREVIEW") == "true"
     manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
     now = datetime.now(TZ)
-    root = Path("reports")
     if not Path(os.environ["RCLONE_CONFIG"]).is_file():
-        if mode == "backfill":
-            raise ValueError("Drive required")
-        if mode == "monthly" and not manual:
-            month = now.strftime("%Y-%m")
-            if (root / "monthly" / (month + ".md")).exists():
-                return
-        brief(root, mode)
-        return
-
+        raise ValueError("Drive required")
+    Path("local").mkdir(exist_ok=True)
     from market_risk.release import run
     from market_risk_client import Store
     from .fulla import Lake
-    from .publish import current, publish, bundle, repair, transfer
+    from .publish import current, publish, bundle, transfer
 
     cache = Path("local/cache")
     lake = Lake(os.environ["LAKE"], cache)
@@ -65,7 +57,14 @@ def main():
                 and latest["revision"] == revision
                 and not preview
             ):
-                repair(store, latest, root)
+                from market_risk_client import open_client
+
+                for universe in ("broad", "csi1000"):
+                    client = open_client(
+                        store.root, release_id=latest["id"], cache=cache, universe=universe
+                    )
+                    client.market.latest()
+                    client.risk.latest()
                 return
         with tempfile.TemporaryDirectory(dir="local") as temp:
             work = Path(temp)
@@ -75,15 +74,11 @@ def main():
                 from .coverage import limited
 
                 md, data = limited(panels, lake.id, datetime.now(TZ), day)
-                print(md)
-                save(Path("local/summary") / (day + ".md"), md)
                 if not preview:
                     folder = work / "partial"
                     save(folder / "reports" / mode / day.replace("-", "/") / ident / "market.md", md)
                     save(folder / "operations" / (ident + ".json"), data)
                     transfer(store, folder)
-                    post(root, md, data, mode)
-                    save(Path("local/summary/partial.json"), data)
                 raise ValueError("partial observation only: insufficient sector history")
             runs = {}
             for key, (panel, _) in panels.items():
@@ -96,19 +91,15 @@ def main():
                 else None
             )
             stage = work / "out"
-            item, md, data = bundle(
+            item, _, _ = bundle(
                 runs, stage, mode, lake.id, known, deadline, ident, revision, render_pdf=True
             )
-            save(Path("local/summary") / (day + ".md"), md)
-            print(md)
             if preview:
                 continue
             if mode == "daily":
                 publish(store, stage, item, raw, index)
             else:
                 transfer(store, stage)
-            if mode != "backfill":
-                post(root, md, data, mode)
 
 
 if __name__ == "__main__":

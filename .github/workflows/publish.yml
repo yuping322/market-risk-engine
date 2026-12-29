@@ -18,72 +18,45 @@ on:
 permissions:
   contents: write
   issues: write
-concurrency:
-  group: market-risk-single-writer
-  cancel-in-progress: false
 jobs:
-  publish:
-    if: github.ref == 'refs/heads/main' && github.event.repository.private
+  bulletin:
+    if: >-
+      github.repository_id == '1515995750' && github.repository == 'yuping322/market-risk-engine' &&
+      github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["schedule","workflow_dispatch","repository_dispatch"]'), github.event_name) &&
+      inputs.mode != 'backfill'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 10
+    concurrency:
+      group: market-public-${{ inputs.mode }}
+      cancel-in-progress: false
     env:
       MODE: ${{ inputs.mode }}
-      START: ${{ inputs.start }}
-      END: ${{ inputs.end }}
-      PREVIEW: ${{ inputs.preview }}
-      LAKE: ${{ vars.GDRIVE_LAKE_PATH || 'gdrive:Shared_Quant_Market_Data_FullA' }}
-      OUTPUT: ${{ vars.GDRIVE_RISK_PATH || 'gdrive:Shared_Quant_Market_Risk' }}
-      OPENBLAS_NUM_THREADS: '1'
-      OMP_NUM_THREADS: '1'
-      RCLONE_TPSLIMIT: '6'
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: reports
           path: reports
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
-      - name: Select source
-        id: source
-        env:
-          CONF: ${{ secrets.RCLONE_CONF }}
-        run: |
-          set -euo pipefail
-          export RCLONE_CONFIG="$RUNNER_TEMP/rclone.conf"
-          echo "RCLONE_CONFIG=$RCLONE_CONFIG" >> "$GITHUB_ENV"
-          if [[ -n "$CONF" ]]; then
-            umask 077
-            printf '%s\n' "$CONF" > "$RCLONE_CONFIG"
-            echo full=true >> "$GITHUB_OUTPUT"
-          elif [[ "$MODE" == backfill ]]; then
-            echo "::error::Backfill requires RCLONE_CONF"
-            exit 1
-          else
-            echo "::notice::Index-only report until RCLONE_CONF is configured"
-          fi
-      - name: Install FullA dependencies
-        if: steps.source.outputs.full == 'true'
-        run: |
-          sudo apt-get -o Acquire::Retries=4 update -qq
-          sudo apt-get -o Acquire::Retries=4 install -y -qq rclone fonts-noto-cjk
-          python -m pip install -q -e . -c tools/cloud-constraints.txt
-      - name: Validate and report
+      - name: Generate public bulletin
         id: compute
         run: |
           set -euo pipefail
           mkdir -p local/summary
-          python -m tools.cloud | tee local/summary/run.md >> "$GITHUB_STEP_SUMMARY"
+          python -m tools.brief | tee local/summary/run.md >> "$GITHUB_STEP_SUMMARY"
       - name: Retain last good release on error
         if: failure() && inputs.mode == 'daily' && !inputs.preview
         run: |
-          if [[ -f local/summary/partial.json ]]; then exit 0; fi
           python -c "import json,os,datetime; from tools.brief import save; save('reports/latest/status.json', dict(status='failed', checked_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),run=os.environ['GITHUB_RUN_ID'],research_only=True))"
       - name: Publish report branch
-        if: always() && !cancelled() && !inputs.preview && inputs.mode != 'backfill'
+        if: always() && !cancelled() && !inputs.preview && (steps.compute.outcome == 'success' || inputs.mode == 'daily')
         working-directory: reports
         run: |
           set -euo pipefail
@@ -92,20 +65,99 @@ jobs:
           git add README.md daily latest weekly monthly
           if ! git diff --cached --quiet; then
             git commit -m "Market research $MODE · $GITHUB_RUN_ID"
+            git fetch origin reports
+            git rebase FETCH_HEAD
             git push origin HEAD:reports
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && !cancelled()
         with:
           name: market-${{ inputs.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: local/summary/
+          path: local/summary/run.md
           if-no-files-found: ignore
           retention-days: 14
+  drive:
+    if: >-
+      github.repository_id == '1515995750' && github.repository == 'yuping322/market-risk-engine' &&
+      github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["schedule","workflow_dispatch","repository_dispatch"]'), github.event_name)
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    concurrency:
+      group: market-risk-single-writer
+      cancel-in-progress: false
+    steps:
+      - name: Check Drive availability
+        id: source
+        env:
+          CONF: ${{ secrets.RCLONE_CONF }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          if [[ -n "$CONF" ]]; then
+            echo full=true >> "$GITHUB_OUTPUT"
+          elif [[ "$MODE" == backfill ]]; then
+            echo "::error::Backfill requires RCLONE_CONF"
+            exit 1
+          else
+            echo "Drive not configured. Skipping private research." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: steps.source.outputs.full == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: steps.source.outputs.full == 'true'
+        with:
+          python-version: '3.12'
+      - name: Install FullA dependencies
+        if: steps.source.outputs.full == 'true'
+        run: |
+          sudo apt-get -o Acquire::Retries=4 update -qq
+          sudo apt-get -o Acquire::Retries=4 install -y -qq rclone fonts-noto-cjk
+          python -m pip install -q -e . -c tools/cloud-constraints.txt
+      - name: Run isolated Drive research
+        if: steps.source.outputs.full == 'true'
+        env:
+          CONF: ${{ secrets.RCLONE_CONF }}
+          MODE: ${{ inputs.mode }}
+          START: ${{ inputs.start }}
+          END: ${{ inputs.end }}
+          PREVIEW: ${{ inputs.preview }}
+          LAKE: ${{ vars.GDRIVE_LAKE_PATH || 'gdrive:Shared_Quant_Market_Data_FullA' }}
+          OUTPUT: ${{ vars.GDRIVE_RISK_PATH || 'gdrive:Shared_Quant_Market_Risk' }}
+          OPENBLAS_NUM_THREADS: '1'
+          OMP_NUM_THREADS: '1'
+          RCLONE_TPSLIMIT: '6'
+        run: |
+          set -euo pipefail
+          umask 077
+          export RCLONE_CONFIG="$RUNNER_TEMP/rclone.conf"
+          trap 'unlink "$RCLONE_CONFIG"; if [[ -f "$RUNNER_TEMP/research.log" ]]; then unlink "$RUNNER_TEMP/research.log"; fi' EXIT
+          printf '%s\n' "$CONF" > "$RCLONE_CONFIG"
+          unset CONF
+          if ! python -m tools.cloud > "$RUNNER_TEMP/research.log" 2>&1; then
+            echo "::error::Drive research failed. Check configuration and data coverage. Private output withheld."
+            exit 1
+          fi
+  incident:
+    needs: [bulletin, drive]
+    if: >-
+      always() && !cancelled() && !inputs.preview &&
+      needs.drive.result != 'skipped'
+    permissions:
+      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      MODE: ${{ inputs.mode }}
+      GH_REPO: ${{ github.repository }}
+    steps:
       - name: Track incident
-        if: always() && !cancelled() && !inputs.preview
         env:
           GH_TOKEN: ${{ github.token }}
-          RESULT: ${{ job.status }}
+          RESULT: ${{ contains(needs.*.result, 'failure') && 'failure' || 'success' }}
         run: |
           set -euo pipefail
           title="[market-risk] $MODE failed"
@@ -114,9 +166,6 @@ jobs:
           if [[ "$RESULT" == failure ]]; then
             if [[ -z "$issue" ]]; then gh issue create -t "$title" -b "$url"
             else gh issue comment "$issue" -b "$url"; fi
-          elif [[ -n "$issue" && -s local/summary/run.md ]]; then
+          elif [[ -n "$issue" ]]; then
             gh issue close "$issue" -c "Recovered $url"
           fi
-      - name: Remove ephemeral credentials
-        if: always()
-        run: if [[ -f "$RCLONE_CONFIG" ]]; then unlink "$RCLONE_CONFIG"; fi

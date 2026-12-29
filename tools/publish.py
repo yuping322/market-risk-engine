@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import pandas as pd
 from market_risk.release import verify, dump
-from market_risk_client import sha, timestamp
+from market_risk_client import sha, timestamp, validate_index
 from .brief import save, post
 from .bulletin import alerts, report
 
@@ -17,10 +17,8 @@ from .bulletin import alerts, report
 def current(store):
     raw = store.read("CURRENT.json", missing=True)
     index = json.loads(raw) if raw is not None else {"schema": "mre-index/1", "releases": []}
-    if index["schema"] != "mre-index/1" or (
-        raw is not None and (not index["releases"] or index["current"] != index["releases"][-1]["id"])
-    ):
-        raise ValueError("bad publication index")
+    if raw is not None:
+        validate_index(index)
     return raw, index
 
 
@@ -54,6 +52,7 @@ def advance(store, raw, index, record):
     if store.read("CURRENT.json", missing=True) != raw:
         raise ValueError("concurrent writer")
     index = {**index, "current": record["id"], "releases": [*index["releases"], record]}
+    validate_index(index)
     dest = store.path("CURRENT.json")
     with tempfile.TemporaryDirectory(dir=None if store.remote else dest.parent) as d:
         p = Path(d) / "CURRENT.json"
@@ -68,6 +67,8 @@ def advance(store, raw, index, record):
 
 
 def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, render_pdf=False):
+    if set(runs) != {"broad", "csi1000"}:
+        raise ValueError("both universes required")
     if stage.exists():
         raise FileExistsError(stage)
     day = None
@@ -180,8 +181,6 @@ def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, r
             )
             if not html.with_suffix(".pdf").read_bytes().startswith(b"%PDF"):
                 raise ValueError("PDF rendering failed")
-    if not runs or "broad" not in runs:
-        raise ValueError("missing primary universe")
     md = f"# 市场研究　{day}\n\n快照 `{snapshot}`　版本 `{release_id}`　研究用途\n\n" + "\n".join(docs)
     save(html.parent / "market.md", md)
     data = {
@@ -234,6 +233,8 @@ def publish(store, stage, record, raw, index):
     if sha(manifest) != record["sha256"]:
         raise ValueError("changed manifest")
     meta = json.loads(manifest.read_bytes())
+    if any(record[k] != meta[k] for k in ("id", "source", "day", "revision")):
+        raise ValueError("publication metadata mismatch")
     if meta["status"] != "verified" or meta["mode"] != "daily":
         raise ValueError("only daily runs can advance CURRENT")
     if set(meta["files"]) != {
