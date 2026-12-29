@@ -159,13 +159,25 @@ def normalize(tables, index_code, weight_divisor, *, source=None):
             q = q.merge(extra, on=key, how="left", validate="1:1")
     industry = dates("industry").rename(columns={"fetch_date": "date", "industry_l1": "industry"})
     industry["industry"] = industry.industry.astype("string").str.strip().replace("", pd.NA)
+    # The upstream retroactive writer may set fetch_date to the entry date
+    # for retired (N) members. Those rows are not observations. Keep a null
+    # boundary to stop any older observation; only the verified archive can fill it.
+    if "is_new" in industry:
+        retired = industry.is_new.astype("string").str.strip().str.upper().eq("N").fillna(False)
+        industry.loc[retired, "industry"] = pd.NA
+    bounds = [f for f in ("in_date", "out_date") if f in industry]
     q = pd.merge_asof(
         q.sort_values("date"),
-        unique(industry[key + ["industry"]], key).sort_values("date"),
+        unique(industry[key + ["industry"] + bounds], key).sort_values("date"),
         on="date",
         by="symbol",
         direction="backward",
     )
+    if "in_date" in bounds:
+        q.loc[q.date.lt(q.in_date), "industry"] = pd.NA
+    if "out_date" in bounds:
+        q.loc[q.date.gt(q.out_date), "industry"] = pd.NA
+    q.drop(columns=bounds, inplace=True)
     if "history_range" in tables:
         spans = dates("history_industry").sort_values("in_date")
         matches = pd.merge_asof(

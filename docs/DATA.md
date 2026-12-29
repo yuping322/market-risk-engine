@@ -30,3 +30,7 @@
 ### 旧版 FullA 分区
 
 [旧写入器](https://github.com/yuping322/quant-data-platform/blob/ca6b179/scripts/fulla_snapshot.py) 在 provenance 中只声明来源和历史状态，逐列来源保留在 field_state.parquet。只在汇总字段 source_ids 完全不存在时启用这个适配。要求快照来源 FullA、分区来源 fulla.parquet、版本相符、状态 UNKNOWN_LEGACY，逐字段与实际列一一对应且全部同源。将字段表摘要记录到分区回执。显式空来源、混合来源、缺列、重复列和缺失证据仍拒绝。此校验不能证明历史数据的首次获取时间。
+
+### 主库行业的有效日期
+
+FullA 批量修订的历史成员可能使用纳入日作为 fetch_date。标为 `is_new=N` 的行只中止上一条观测，不当作当日收到的行业归属。其他观测有明确生效或退出日期时也不能越界。缺口仅允许通过[独立历史快照](CLOUD.md#历史缺口的修复与复核)在有效区间内补充。缺少新字段的旧库继续按抓取日匹配。

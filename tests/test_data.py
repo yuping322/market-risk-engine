@@ -233,3 +233,26 @@ def test_history_pin_fails_closed(tmp_path):
     file.write_text("{}")
     with pytest.raises(ValueError, match="digest"):
         pin(store)
+
+
+def test_main_lake_backdated_rows_are_not_observation_receipts():
+    t = tables(8)
+    d = t["stock_daily"].date
+    t["industry"] = pd.DataFrame(
+        dict(
+            symbol="600000.SH",
+            fetch_date=[d[0], d[2], d[5]],
+            industry_l1=["LEGACY", "RETIRED", "ACTIVE"],
+            in_date=[pd.NaT, d[2], d[6]],
+            out_date=[pd.NaT, d[3], d[6]],
+            is_new=[None, "N", "Y"],
+        )
+    )
+    original = normalize(t, "000300.SH", 100, source="fulla")
+    assert original.industry.fillna("-").tolist() == ["LEGACY", "-", "-", "-", "-", "ACTIVE", "-"]
+    t["history_industry"] = t["industry"].iloc[1:2][["symbol", "industry_l1", "in_date", "out_date"]]
+    t["history_range"] = d[0], d[7]
+    t["history_valuation"] = t["stock_valuation"]
+    q = normalize(t, "000300.SH", 100, source="fulla")
+    assert q.industry.fillna("-").tolist() == ["LEGACY", "RETIRED", "RETIRED", "-", "-", "ACTIVE", "-"]
+    assert "out_date" not in q and q.attrs["repaired"]["reconstructed_industry_rows"] == 2

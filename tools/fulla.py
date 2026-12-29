@@ -22,7 +22,7 @@ LONG_HISTORY = 252 + 5 - 1
 FIELDS = {
     "stock_daily": "date symbol adjust change_pct amount turnover_rate open close high low pre_close",
     "stock_valuation": "date symbol pub_date market_cap pb_ratio pe_ttm dv_ttm turnover_ratio",
-    "industry": "symbol fetch_date industry_l1",
+    "industry": "symbol fetch_date industry_l1 in_date out_date is_new",
     "fina_indicator": "symbol pub_date report_date roe netprofit_yoy assets_turn assets_turnover debt_to_assets ocf_to_profit",
     "index_daily": "date index_code close",
     "index_weight": "date index_code symbol weight",
