@@ -9,6 +9,9 @@ on:
         type: string
       end:
         type: string
+      reader_only:
+        type: boolean
+        default: false
       early:
         type: boolean
         default: false
@@ -23,7 +26,6 @@ permissions:
   issues: write
 jobs:
   session:
-    if: inputs.mode != 'backfill'
     uses: ./.github/workflows/delivery-health.yml
     with:
       session_only: true
@@ -90,7 +92,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
   drive:
+    needs: session
     if: >-
+      always() && !cancelled() &&
       github.repository_id == '1515995750' && github.repository == 'yuping322/market-risk-engine' &&
       github.ref == 'refs/heads/main' &&
       contains(fromJSON('["schedule","workflow_dispatch","repository_dispatch"]'), github.event_name)
@@ -132,7 +136,7 @@ jobs:
           python -m pip install -q -e . -c tools/cloud-constraints.txt
       - name: Run isolated Drive research
         id: compute
-        if: steps.source.outputs.full == 'true'
+        if: steps.source.outputs.full == 'true' && !inputs.reader_only
         env:
           CONF: ${{ secrets.RCLONE_CONF }}
           MODE: ${{ inputs.mode }}
@@ -156,12 +160,61 @@ jobs:
             echo "::error::Drive research failed. Check configuration and data coverage. Private output withheld."
             exit 1
           fi
+      - name: Rebuild private date index and reading PDFs
+        id: desk
+        if: >-
+          always() && !cancelled() && !inputs.preview && steps.source.outputs.full == 'true' &&
+          needs.session.result == 'success' && (inputs.mode == 'daily' || inputs.mode == 'backfill') &&
+          (inputs.reader_only || contains(fromJSON('["verified_current","verified_existing","verified_observation_only","archive_only","waiting_upstream"]'), steps.compute.outputs.result))
+        env:
+          CONF: ${{ secrets.RCLONE_CONF }}
+          LAKE: ${{ vars.GDRIVE_LAKE_PATH || 'gdrive:Shared_Quant_Market_Data_FullA' }}
+          OUTPUT: ${{ vars.GDRIVE_RISK_PATH || 'gdrive:Shared_Quant_Market_Risk' }}
+          EXPECTED_DAY: ${{ needs.session.outputs.day }}
+          START: ${{ inputs.start }}
+          END: ${{ inputs.end }}
+          RCLONE_TPSLIMIT: '6'
+        run: |
+          set -euo pipefail
+          umask 077
+          export RCLONE_CONFIG="$RUNNER_TEMP/reading.conf"
+          log="$RUNNER_TEMP/reading.log"
+          trap 'unlink "$RCLONE_CONFIG"; if [[ -f "$log" ]]; then unlink "$log"; fi' EXIT
+          printf '%s\n' "$CONF" > "$RCLONE_CONFIG"
+          unset CONF
+          python -m tools.reader > "$log" 2>&1
       - name: Report Drive outcome
         if: always()
         env:
+          DAY: ${{ needs.session.outputs.day }}
+          DESK: ${{ steps.desk.outputs.reader || steps.desk.outcome }}
+          READER_ONLY: ${{ inputs.reader_only }}
           RESULT: ${{ steps.compute.outputs.result || steps.source.outputs.status || 'failed' }}
         run: |
-          echo "Drive · $RESULT" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$READER_ONLY" == true ]]; then RESULT=reader_only; fi
+          case "$RESULT" in
+            verified_current) note="正式日报已发布，双池已回读" ;;
+            verified_existing) note="已核验现有正式版本，本次没有新增版本" ;;
+            verified_observation_only) note="只生成有限观察，正式模型未更新" ;;
+            waiting_upstream) note="等待新数据，当前仍可能显示上一交易日" ;;
+            archive_only) note="已归档，本次没有更新正式日报" ;;
+            reader_only) note="本次只刷新阅读入口，不运行模型" ;;
+            preview*) note="预览，未发布" ;;
+            not_due) note="本次无需发布" ;;
+            *) note="未确认交付，请先查看失败步骤" ;;
+          esac
+          {
+            echo "### Drive 交付 · 应到交易日 ${DAY:-未确认}"
+            echo ""
+            echo "**$note** · $RESULT"
+            echo ""
+            case "$DESK" in
+              ready) echo "阅读入口已刷新。Drive 搜索 \`00-每日看板.pdf\`，按日期查看 \`01-按日查看\`。先核对页首日期和版本标签。" ;;
+              empty) echo "暂无可用的日报或回放材料。" ;;
+              failure) echo "阅读入口刷新失败，请勿把旧看板当成今日结果。" ;;
+              *) echo "本次未刷新阅读入口。" ;;
+            esac
+          } >> "$GITHUB_STEP_SUMMARY"
           if [[ "$RESULT" == *observation_only ]]; then
             echo "::warning::Observation only. Full research and risk pointers were not advanced."
             if [[ "$RESULT" == verified_observation_only ]]; then exit 1; fi
@@ -169,7 +222,7 @@ jobs:
   incident:
     needs: [session, bulletin, drive]
     if: >-
-      always() && !inputs.preview && needs.drive.result != 'skipped' &&
+      always() && !inputs.preview && !inputs.reader_only && needs.drive.result != 'skipped' &&
       (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') ||
        !contains(fromJSON('["waiting_upstream","not_due"]'), needs.drive.outputs.status))
     uses: ./.github/workflows/incident.yml
@@ -179,6 +232,6 @@ jobs:
       mode: ${{ inputs.mode }}
       recovered: >-
         ${{ needs.drive.result == 'success' &&
-            (inputs.mode == 'backfill' || (needs.bulletin.result == 'success' && needs.session.result == 'success')) &&
+            (needs.session.result == 'success' && (inputs.mode == 'backfill' || needs.bulletin.result == 'success')) &&
             ((inputs.mode == 'daily' && contains(fromJSON('["verified_current","verified_existing"]'), needs.drive.outputs.status)) ||
              (inputs.mode != 'daily' && needs.drive.outputs.status == 'archive_only')) }}

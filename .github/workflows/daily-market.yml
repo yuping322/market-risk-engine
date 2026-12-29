@@ -10,6 +10,10 @@ on:
     types: [qdata-published]
   workflow_dispatch:
     inputs:
+      reader_only:
+        description: '只更新公开简报和 Drive 阅读入口，不运行或发布模型'
+        type: boolean
+        default: false
       preview:
         description: 'Validate without publishing'
         type: boolean
@@ -22,6 +26,7 @@ jobs:
     uses: ./.github/workflows/publish.yml
     with:
       mode: daily
+      reader_only: ${{ inputs.reader_only || false }}
       early: ${{ github.event.schedule == '37 12 * * 1-5' || github.event.schedule == '17 22 * * 1-5' }}
       preview: ${{ inputs.preview || false }}
     secrets:

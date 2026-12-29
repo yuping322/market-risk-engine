@@ -2,6 +2,10 @@
 
 A 股市场风格与组合风险分析 · 0.5.0
 
+**每天先看 [收盘速览](https://github.com/yuping322/market-risk-engine/blob/reports/latest/market.md) · [按日查询](https://github.com/yuping322/market-risk-engine/blob/reports/daily/README.md) · [最近一次运行](https://github.com/yuping322/market-risk-engine/actions/workflows/daily-market.yml)**
+
+私有 Drive 打开 `Shared_Quant_Market_Risk/00-每日看板.pdf`。按交易日查 `01-按日查看/YYYY-MM-DD.pdf`。先看日期和版本标签，再点深度报告或交互研究台。[阅读方法](docs/CLOUD.md#每天从这里开始)
+
 **[0.5 使用说明与验收](docs/V05.md)** · [分项进展和依赖](docs/acceptance/implementation.md)
 
 **[交付索引](docs/DELIVERIES.md)** · [历史行业与估值恢复](docs/acceptance/history.md) · [模拟研究观察与跨项目验收](docs/acceptance/research-90.md)

@@ -12,6 +12,7 @@ from market_risk.release import verify, dump
 from market_risk_client import sha, timestamp, validate_index
 from .brief import save, post
 from .bulletin import alerts, report
+from .reading import digest as reading_digest
 
 
 def current(store):
@@ -262,6 +263,7 @@ def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, r
                 html.with_suffix(".pdf").unlink(missing_ok=True)
                 warnings.append(key + "/pdf_unavailable")
     studio([f"全市场={runs['broad']}", f"中证 1000={runs['csi1000']}"], html.parent / "studio.html")
+    docs.insert(0, reading_digest(summary, mode))
     md = f"# 市场研究　{day}\n\n快照 `{snapshot}`　版本 `{release_id}`　研究用途\n\n" + "\n".join(docs)
     save(html.parent / "market.md", md)
     data = {

@@ -2,6 +2,10 @@
 
 [每天看指数日报](https://github.com/yuping322/market-risk-engine/blob/reports/latest/market.md) · [查看发布状态](https://github.com/yuping322/market-risk-engine/blob/reports/latest/status.json) · [查看执行记录](https://github.com/yuping322/market-risk-engine/actions/workflows/daily-market.yml)
 
+## 每天看哪份
+
+在 [Daily market](https://github.com/yuping322/market-risk-engine/actions/workflows/daily-market.yml) 点击运行记录，直接看 Summary。查历史可用[公开日期索引](https://github.com/yuping322/market-risk-engine/blob/reports/daily/README.md)。完整研究在 Drive 的 `00-每日看板.pdf`，按交易日找 `01-按日查看/YYYY-MM-DD.pdf`。无需在同名的 market.md 之间挑选。[版本判断和刷新方法](CLOUD.md#每天从这里开始)
+
 ## 查找资料
 
 | 要解决的问题 | 入口 | 使用限制 |

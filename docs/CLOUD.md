@@ -2,6 +2,15 @@
 
 [最新日报](https://github.com/yuping322/market-risk-engine/blob/reports/latest/market.md) · [报告归档](https://github.com/yuping322/market-risk-engine/tree/reports) · [日常运行](https://github.com/yuping322/market-risk-engine/actions/workflows/daily-market.yml) · [异常记录](https://github.com/yuping322/market-risk-engine/issues)
 
+## 每天从这里开始
+
+1. 在 [Daily market](https://github.com/yuping322/market-risk-engine/actions/workflows/daily-market.yml) 的运行结果页看 Summary。先核对交易日，再看指数涨跌家数、大小盘差、波动回撤和五日压力观察。指数家数不能当作上涨股票占比。模拟观察沿用[登记规则](acceptance/research-90.md)，不会触发交易。历史简报可从[公开日期索引](https://github.com/yuping322/market-risk-engine/blob/reports/daily/README.md)按天打开。
+2. 私有 Drive 收藏 `Shared_Quant_Market_Risk/00-每日看板.pdf`。第一页面向日常阅读，列出两个股票池的基准、广度、压力和报告入口。第二页看风格分组、行业与市场内部表现。点击链接读深度报告。交互研究台需要下载到本地用浏览器打开。
+3. 过去某一天只查 `01-按日查看/YYYY-MM-DD.pdf`。文件名使用交易日期，次日早上补跑仍归前一交易日。首页可点击最近十个有材料的日期，点「全部日期」进入文件夹。没有当天资料时核对上一份的日期，查看[独立巡检](#每日交付巡检)。
+4. 同一天优先展示 CURRENT 索引收录的正式日报。没有正式日报时，优先展示明确标注的历史回放，其次为有限观察。另一份可用材料单列链接。正式标签只说明当时发布过，不能证明现在仍有效、按时自动交付或满足跨月验收。回放使用事后信息，观察不含完整风险模型。周报、月报、模型原件仍在原路径。
+
+阅读 PDF 是可刷新的副本，原始研究包和历史回执保持不变。日报与回放完成后自动整理，先核验按日文件，再更新固定首页。更新失败时先看 Actions 摘要，旧首页的日期不会自动变化。需要单独刷新时手动运行 Daily market，选中 `reader_only`，保留 `preview` 为关闭。该操作用公开指数更新 reports 并从已有研究包重建阅读入口，不发布模型、不计入自动交付。勾选 `preview` 不写入。请勿将个人文件放进阅读副本路径，避免同名冲突。
+
 ## 先看数据状态
 
 仓库已公开。每次先核对 reports 分支的 latest/status.json 和报告交易日期。公开任务只使用腾讯指数行情，GitHub 的报告、摘要、附件均不读取 Drive 结果。Drive 任务运行在独立的机器上，仓库权限为只读。密钥、模型输出、私有报告和数据错误详情不会通过该任务发布到 GitHub。公开 Issue 仅记录任务类型和运行链接。

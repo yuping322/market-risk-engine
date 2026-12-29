@@ -452,3 +452,20 @@ def test_environment_overlay_and_matrix(tmp_path, shared):
     overlay(shared, source, tmp_path / "overlay", source)
     data = json.loads((tmp_path / "overlay").read_text())
     assert len(data["trials"]) == 4 and data["narrative"]["mode"] == "template"
+
+
+def test_formal_reading_matches_manifest(tmp_path, shared, monkeypatch):
+    from tools import reader, reading
+
+    stage, store, item = packaged(tmp_path, shared)
+    publish(store, stage, item, *current(store))
+    day = item["day"]
+    choices = reader.choose(store, day, reader.sources(store, [])[day])
+    monkeypatch.setattr(reader, "entries", lambda p: {f.name: "example" for f in p.iterdir()})
+    data, links, extra = reader.load_page(store, day, choices)
+    rendered = reading.render(data, links, **extra)
+    assert "正式日报" in rendered and "交互研究台" in rendered
+    assert "领先" in rendered and "结构拆解" in rendered
+    store.path(reader.directory(day, item) + "/market.md").write_text("changed")
+    with pytest.raises(ValueError, match="unverified"):
+        reader.load_page(store, day, choices)

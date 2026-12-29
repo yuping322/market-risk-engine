@@ -50,6 +50,7 @@ def post(root, md, data, period="daily"):
     if period != "daily":
         save(root / "latest" / (period + ".md"), md)
         return
+    date_index(root)
     save(root / "latest/market.md", md)
     save(root / "latest/market.json", data)
     save(
@@ -58,7 +59,7 @@ def post(root, md, data, period="daily"):
     )
     save(
         root / "README.md",
-        "[日报归档](daily) · [周报](weekly) · [月报](monthly) · [运行状态](latest/status.json) · [机器摘要](latest/market.json)\n\n"
+        "[按日期找日报](daily/README.md) · [周报](weekly) · [月报](monthly) · [运行状态](latest/status.json) · [机器摘要](latest/market.json)\n\n"
         + md,
     )
 
@@ -114,6 +115,80 @@ def calculate(prices, now, expected=None):
     return axis[-1].isoformat(), result
 
 
+REPORTS = "https://github.com/yuping322/market-risk-engine/blob/reports"
+
+
+def date_index(root):
+    days = []
+    for path in (Path(root) / "daily").glob("????/??/??.md"):
+        day = "-".join((*path.parts[-3:-1], path.stem))
+        if date.fromisoformat(day).isoformat() == day:
+            days.append(day)
+    lines = [
+        "# 按交易日查收盘简报",
+        "",
+        "点击日期查看当日指数版。详细研究请在自己的 Drive 搜索同名日期 PDF。",
+    ]
+    last = None
+    for day in sorted(days, reverse=True):
+        if day[:7] != last:
+            lines += ["", "## " + day[:7], ""]
+            last = day[:7]
+        lines.append(f"[{day}]({day.replace('-', '/')}.md)　")
+    save(Path(root) / "daily/README.md", "\n".join(lines))
+
+
+def overview(day, rows, period):
+    label = {"daily": "收盘速览", "weekly": "周度回顾", "monthly": "月度回顾"}[period]
+    window = {"daily": "1", "weekly": "5", "monthly": "20"}[period]
+    desc = {"1": "当日", "5": "近 5 日", "20": "近 20 日"}[window]
+    ranked = sorted(rows.values(), key=lambda x: -x[window])
+    strongest, weakest = ranked[0], ranked[-1]
+    small, large = rows["sh000852"], rows["sh000300"]
+    up = sum(r[window] > 0 for r in ranked)
+    down = sum(r[window] < 0 for r in ranked)
+    relative = small["5"] - large["5"]
+    watch = small["5"] <= -0.05 + 1e-12 and relative <= -0.02 + 1e-12
+    lines = [
+        f"# {day}　{label} · 公开指数版",
+        "",
+        f"**{desc} {up} 涨、{down} 跌、{len(ranked) - up - down} 平**　"
+        f"领跑 {strongest['name']} {strongest[window]:+.2%}　"
+        f"末位 {weakest['name']} {weakest[window]:+.2%}。统计范围为 {len(ranked)} 个指数。",
+        "",
+        f"- **大小盘对照**　中证 1000 相对沪深 300，当日 {(small['1'] - large['1']) * 100:+.2f}、"
+        f"近 5 日 {relative * 100:+.2f}、近 20 日 {(small['20'] - large['20']) * 100:+.2f} 个百分点。",
+        f"- **波动与回撤**　中证 1000 近 20 日日波动 {small['vol20']:.2%}，"
+        f"沪深 300 为 {large['vol20']:.2%}。两者距各自 20 日收盘高点分别为 {small['from_high']:.2%}、{large['from_high']:.2%}。",
+        f"- **五日压力观察 · {'触发' if watch else '未触发'}**　中证 1000 近 5 日 {small['5']:+.2%}。"
+        "跌幅至少 5% 且落后沪深 300 至少 2 个百分点才触发。仅为模拟观察。",
+        "",
+        f"### 指数对照　按{desc}收益排序",
+        "",
+        "|指数|当日|近 5 日|近 20 日|近 60 日|20 日日波动|距 20 日高点|",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for v in ranked:
+        lines.append(
+            "|"
+            + v["name"]
+            + "|"
+            + "|".join(f"{v[k]:+.2%}" for k in ("1", "5", "20", "60"))
+            + f"|{v['vol20']:.2%}|{v['from_high']:.2%}|"
+        )
+    lines += [
+        "",
+        "### 继续查看",
+        "",
+        f"[按日期找指数简报]({REPORTS}/daily/README.md) · [公开状态]({REPORTS}/latest/status.json) · "
+        "[交付巡检](https://github.com/yuping322/market-risk-engine/actions/workflows/delivery-health.yml)",
+        "",
+        f"Drive 搜索 `00-每日看板.pdf`，查当天请打开 `01-按日查看/{day}.pdf`。"
+        "先看页首交易日和版本标签。正式、观察和回放分别标注。公开指数不代表私有模型已发布。",
+    ]
+    return lines
+
+
 def brief(root, period="daily"):
     now = datetime.now(TZ)
     with ThreadPoolExecutor(4) as pool:
@@ -132,7 +207,7 @@ def brief(root, period="daily"):
         if (
             period == "daily"
             and last["day"] == day
-            and last.get("format_version") == 2
+            and last.get("format_version") == 3
             and last.get("indices") == rows
             and (Path(root) / "latest/status.json").is_file()
             and last.get("status") == "index_only"
@@ -143,26 +218,7 @@ def brief(root, period="daily"):
         ):
             print((Path(root) / "latest/market.md").read_text())
             return
-    delta = rows["sh000852"]["1"] - rows["sh000300"]["1"]
-    label = {"daily": "收盘简报", "weekly": "周度回顾", "monthly": "月度回顾"}[period]
-    lines = [
-        f"# {day}　{label} · 公开指数版",
-        "",
-        "> 仅供研究。本页使用公开指数行情。个股风格、行业分析与风险模型仅在独立的 Drive 研究流程中生成。",
-        "",
-        f"中证 1000 当日相对沪深 300 为 **{delta * 100:+.2f} 个百分点**。以下按当日涨跌幅排序。",
-        "",
-        "|指数|当日|近 5 日|近 20 日|近 60 日|20 日日波动|距 20 日收盘高点|",
-        "|---|---:|---:|---:|---:|---:|---:|",
-    ]
-    for v in sorted(rows.values(), key=lambda x: -x["1"]):
-        lines.append(
-            "|"
-            + v["name"]
-            + "|"
-            + "|".join(f"{v[k]:.2%}" for k in ("1", "5", "20", "60", "vol20", "from_high"))
-            + "|"
-        )
+    lines = overview(day, rows, period)
     missing = [v for k, v in CODES.items() if k not in rows]
     if missing:
         lines += ["", "缺少可对齐数据的指数有 " + "、".join(missing)]
@@ -170,19 +226,13 @@ def brief(root, period="daily"):
         "",
         f"来源为腾讯行情日线，上海时间 {now:%Y-%m-%d %H:%M} 查询。表中日期已按应到收盘日核对。",
     ]
-    if period != "daily":
-        n = "5" if period == "weekly" else "20"
-        lines += [
-            "",
-            f"近 {n} 个交易日中证 1000 相对沪深 300 为 {(rows['sh000852'][n] - rows['sh000300'][n]) * 100:+.2f} 个百分点。",
-        ]
     md = "\n".join(lines)
     post(
         root,
         md,
         {
             "schema": "index-brief/1",
-            "format_version": 2,
+            "format_version": 3,
             "day": day,
             "indices": rows,
             "status": "index_only",
