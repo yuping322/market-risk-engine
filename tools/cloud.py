@@ -69,6 +69,7 @@ def main():
         snapshot=lake.id,
         manifest=getattr(lake, "doc", None),
     )
+    observed_only = False
     for day in days:
         raw, index = current(store)
         sessions = closed[: closed.index(day) + 1]
@@ -165,7 +166,14 @@ def main():
                             summary,
                         )
                     except (KeyError, ValueError):
+                        if preview:
+                            raise
                         failures["limited"] = "insufficient"
+                observation_ok = (
+                    mode != "backfill"
+                    and set(limited_panels) == {"broad", "csi1000"}
+                    and failures == {"broad": "sector_history", "csi1000": "sector_history"}
+                )
                 if not preview:
                     path = folder / "operations" / (ident + ".json")
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -177,6 +185,8 @@ def main():
                             mode=mode,
                             day=day,
                             products=products,
+                            observation_only=observation_ok,
+                            revision=revision,
                             failures=failures,
                             quality=getattr(lake, "panel_quality", {}),
                             checked_at=known.isoformat(),
@@ -185,6 +195,9 @@ def main():
                         ),
                     )
                     transfer(store, folder)
+                if observation_ok:
+                    observed_only = True
+                    continue
                 raise ValueError("incomplete research release, joint CURRENT unchanged")
             stage = work / "out"
             item, _, _ = bundle(
@@ -199,6 +212,8 @@ def main():
             else:
                 transfer(store, stage)
 
+    if observed_only:
+        return "preview_observation_only" if preview else "verified_observation_only"
     if not days:
         return "not_due"
     if preview:
@@ -206,8 +221,40 @@ def main():
     return "verified_current" if mode == "daily" else "archive_only"
 
 
+def category(error):
+    """Only fixed categories can leave the isolated runner, never input strings."""
+    import traceback
+
+    if error.__cause__ is not None:
+        error = error.__cause__
+    frames = traceback.extract_tb(error.__traceback__)
+    for frame in reversed(frames):
+        key = (Path(frame.filename).name, frame.name)
+        name = {
+            ("coverage.py", "limited"): "observation",
+            ("qdata_panel.py", "normalize"): "normalization",
+            ("qdata_panel.py", "unique"): "duplicate_keys",
+            ("fulla.py", "__init__"): "snapshot",
+            ("fulla.py", "calendar"): "calendar",
+            ("fulla.py", "read"): "partition",
+            ("fulla.py", "panels"): "panel",
+            ("publish.py", "transfer"): "transfer",
+            ("publish.py", "bundle"): "bundle",
+            ("cloud.py", "verify_current"): "readback",
+        }.get(key)
+        if name:
+            return f"{name}_L{frame.lineno}"
+    return "incomplete" if str(error) == "incomplete research release, joint CURRENT unchanged" else "other"
+
+
 if __name__ == "__main__":
-    outcome = main()
+    try:
+        outcome = main()
+    except Exception as err:
+        if os.getenv("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                print(f"result=failed_{category(err)}", file=f)
+        raise
     if os.getenv("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
             print(f"result={outcome}", file=f)

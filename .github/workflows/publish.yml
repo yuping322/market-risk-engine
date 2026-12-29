@@ -151,7 +151,11 @@ jobs:
         if: always()
         env:
           RESULT: ${{ steps.compute.outputs.result || steps.source.outputs.status || 'failed' }}
-        run: echo "Drive · $RESULT" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "Drive · $RESULT" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$RESULT" == *observation_only ]]; then
+            echo "::warning::Observation only. Full research and risk pointers were not advanced."
+          fi
   incident:
     needs: [bulletin, drive]
     if: >-

@@ -3,6 +3,9 @@
 import hashlib
 import json
 import re
+import subprocess
+import tempfile
+from pathlib import Path
 from datetime import timedelta
 import pandas as pd
 import pyarrow.parquet as pq
@@ -40,6 +43,62 @@ class Lake:
         self.partitions = {}
         self.names = {p["dataset"] for p in self.doc["partitions"]}
 
+    def prefetch(self, start, earlier, end, with_index):
+        """Batch immutable object downloads, retaining normal verification in read()."""
+        if not getattr(getattr(self, "store", None), "remote", False):
+            return
+        keys = []
+        for part in self.doc["partitions"]:
+            name = part["dataset"]
+            if (
+                name not in FIELDS
+                or name == "trading_calendar"
+                or (name == "index_weight" and not with_index)
+            ):
+                continue
+            first = earlier if name in ("industry", "fina_indicator", "index_weight") else start
+            year = part["partition_value"]
+            version = part["version_id"]
+            if year != "all" and not first[:4] <= year[:4] <= end[:4]:
+                continue
+            if not re.fullmatch(r"all|[0-9]{4}", year) or not re.fullmatch("v_[0-9a-f]{24}", version):
+                raise ValueError("invalid partition identity")
+            base = f"canonical/dataset={name}/partition={year}/version={version}"
+            if part["path"] != base:
+                raise ValueError("unexpected partition path")
+            keys.extend(
+                base + "/" + filename for filename in ("_COMMITTED", "provenance.json", "data.parquet")
+            )
+        if not keys:
+            return
+        if not hasattr(self, "mirror"):
+            self.store.cache.mkdir(parents=True, exist_ok=True)
+            self.mirror = Store(tempfile.mkdtemp(dir=self.store.cache))
+        with tempfile.TemporaryDirectory(dir=self.store.cache) as temp:
+            listing = Path(temp) / "keys"
+            listing.write_text("\n".join(sorted(set(keys))) + "\n")
+            # A missing optional pool object must not block the other pool.
+            # Files absent from the mirror are retried via the original store.
+            subprocess.run(
+                [
+                    "rclone",
+                    "copy",
+                    self.store.root,
+                    self.mirror.root,
+                    "--files-from-raw",
+                    str(listing),
+                    "--no-traverse",
+                    "--transfers",
+                    "4",
+                    "--checkers",
+                    "6",
+                    "--retries",
+                    "1",
+                    "--immutable",
+                ],
+                check=False,
+            )
+
     def read(self, name, start=None, end=None):
         frames = []
         for p in self.doc["partitions"]:
@@ -51,8 +110,14 @@ class Lake:
             base = f"canonical/dataset={name}/partition={year}/version={version}"
             if p["path"] != base:
                 raise ValueError("unexpected partition path")
-            marker = self.store.read(base + "/_COMMITTED").decode().strip()
-            prov = json.loads(self.store.read(base + "/provenance.json"))
+            reader = self.store
+            if hasattr(self, "mirror") and all(
+                self.mirror.path(base + "/" + key).is_file()
+                for key in ("_COMMITTED", "provenance.json", "data.parquet")
+            ):
+                reader = self.mirror
+            marker = reader.read(base + "/_COMMITTED").decode().strip()
+            prov = json.loads(reader.read(base + "/provenance.json"))
             if (
                 marker != prov["checksum"]
                 or version != "v_" + marker[:24]
@@ -75,7 +140,7 @@ class Lake:
                 contract=prov.get("contract_version"),
                 state=prov.get("provenance_state"),
             )
-            path = self.store.fetch(base + "/data.parquet", marker)
+            path = reader.fetch(base + "/data.parquet", marker)
             columns = pq.read_schema(path).names
             frame = (
                 pq.ParquetFile(path)
@@ -126,6 +191,7 @@ class Lake:
         start, end = sessions[0], sessions[-1]
         tables = {}
         earlier = str((pd.Timestamp(start) - pd.Timedelta(days=550)).date())
+        self.prefetch(start, earlier, end, with_index)
         for name in FIELDS:
             if name in ("trading_calendar", "index_weight"):
                 continue
@@ -191,9 +257,10 @@ class Lake:
                 self.short_industry_by_pool[key] = quality["short_industry"]
             except (ValueError, KeyError, FileNotFoundError) as error:
                 self.pool_errors[key] = str(error)
+                last_error = error
         self.short_industry = any(self.short_industry_by_pool.values())
         if not result:
-            raise ValueError(f"no usable panels {self.pool_errors}")
+            raise ValueError("no usable panels") from last_error
         return result
 
 

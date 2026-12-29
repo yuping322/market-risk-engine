@@ -27,6 +27,8 @@ def limited(panels, snapshot, now, day):
     for key, (path, _) in panels.items():
         x = features(pd.read_parquet(path))
         dates = x.index.get_level_values(0).unique()[-21:]
+        if len(dates) != 21 or str(dates[-1].date()) != day:
+            raise ValueError("observation date mismatch")
         series = []
         for prev, cur in zip(dates, dates[1:]):
             base = x.loc[prev]
@@ -50,12 +52,18 @@ def limited(panels, snapshot, now, day):
             raise ValueError("insufficient observed styles")
         breadth = (returns.dropna() > 0).mean()
         data["universes"][key] = {"breadth": breadth, "spreads": stats, "n": returns.count()}
+        low_beta = {n: -v if v is not None else None for n, v in stats["beta"].items()}
+        data["universes"][key]["low_minus_high_beta"] = low_beta
         label = "全市场" if key == "broad" else "中证 1000"
         lines += [
             "",
             f"## {label}",
             "",
             f"有效股票 {returns.count()} 只，上涨占比 {pct(breadth)}。使用前一交易日暴露，比较两端各一成股票的等权日均收益。",
+            "",
+            "低 Beta 减高 Beta　" + " / ".join(f"{n} 日均 {pct(v)}" for n, v in low_beta.items()),
+            "",
+            "下表为高减低日均差，Beta 行方向与上方相反。缺失值不作零处理。",
             "",
             "|风格|当日|5 日|20 日|",
             "|---|---:|---:|---:|",
