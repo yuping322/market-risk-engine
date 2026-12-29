@@ -2,7 +2,7 @@
 
 import pandas as pd
 from market_risk.model import features, STYLES
-from market_risk.market import tails
+from market_risk.market import price_axes, tails
 from market_risk.report import LABELS, pct
 from market_risk.release import clean
 
@@ -30,12 +30,22 @@ def limited(panels, snapshot, now, day):
         if len(dates) != 21 or str(dates[-1].date()) != day:
             raise ValueError("observation date mismatch")
         series = []
+        observations = []
         for prev, cur in zip(dates, dates[1:]):
             base = x.loc[prev]
             base = base[base.weight > 0]
             returns = x.loc[cur].r.reindex(base.index)
             if not 0.98 <= base.weight.sum() <= 1.02 or base.weight[returns.notna()].sum() < 0.95:
                 raise ValueError("partial benchmark unavailable")
+            observed = returns.notna()
+            weights = base.weight[observed]
+            observations.append(
+                dict(
+                    benchmark=(weights @ returns[observed]) / weights.sum(),
+                    realized_weight=weights.sum() / base.weight.sum(),
+                    breadth=returns[observed].gt(0).mean(),
+                )
+            )
             series.append(
                 {
                     k: tails(base[k].to_numpy(float), returns.to_numpy(float))
@@ -50,14 +60,20 @@ def limited(panels, snapshot, now, day):
         }
         if frame.iloc[-1].count() < 4:
             raise ValueError("insufficient observed styles")
-        breadth = (returns.dropna() > 0).mean()
-        data["universes"][key] = {"breadth": breadth, "spreads": stats, "n": returns.count()}
+        prices = pd.DataFrame(observations)
+        prices["vol20"] = prices.benchmark.rolling(20).std()
+        today = price_axes(prices).iloc[-1].to_dict()
+        breadth = today["breadth"]
+        data["universes"][key] = {**today, "spreads": stats, "n": returns.count()}
         low_beta = {n: -v if v is not None else None for n, v in stats["beta"].items()}
         data["universes"][key]["low_minus_high_beta"] = low_beta
         label = "全市场" if key == "broad" else "中证 1000"
         lines += [
             "",
             f"## {label}",
+            "",
+            f"**{today['direction']} · {today['pressure']}**　重建基准 {pct(today['benchmark'])}，"
+            f"20 日日波动 {pct(today['vol20'])}，昨日权重可计收益的比例 {pct(today['realized_weight'])}。",
             "",
             f"有效股票 {returns.count()} 只，上涨占比 {pct(breadth)}。使用前一交易日暴露，比较两端各一成股票的等权日均收益。",
             "",

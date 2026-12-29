@@ -131,3 +131,5 @@ market = open_product(root, universe="broad", kind="market").latest()
 当且仅当两池都只缺连续行业历史、各自最近 20 日的基准和分组检查通过，日、周、月任务才可单独完成观察报告。预演状态为 `preview_observation_only`，不会写 Drive。正式状态为 `verified_observation_only`，表示私有观察文件已写入、按内容回读通过。该状态会提示警告，既不推送市场或风险指针，也不计入 20 日完整运行验收。行业历史达到门槛后自动走完整计算。其他数据异常仍然失败，`failed_*` 只指示代码阶段及行号。
 
 从 Drive 私有输出目录进入 `reports/daily/YYYY/MM/DD/daily-YYYY-MM-DD-<run>-<attempt>/market.md` 查看。JSON 中 `status=partial`，两池分别提供上涨占比、有效证券数、原始高减低分组差和单列的低减高 Beta 日均差。它们未经行业或其他风格控制，不能替代风险矩阵。对应回执位于 `operations/<id>.json`。请以报告交易日期判断新鲜度。读取远端输入时仅批量下载固定快照指定的分区对象，仍逐文件验证提交标记、版本和摘要。
+
+观察版也按昨日池内权重重建当日涨跌，保留有收益的权重比例，列示 20 日波动、方向和压力。缺失收益不当作零，按有收益的权重重新归一。这里只用价格与广度，不给出依赖行业历史的结构判断。

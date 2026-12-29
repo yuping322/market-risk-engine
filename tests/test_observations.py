@@ -47,6 +47,11 @@ def test_observation_only(tmp_path, monkeypatch):
     assert result["status"] == "partial"
     assert set(result["universes"]) == {"broad", "csi1000"}
     for item in result["universes"].values():
+        assert item["direction"] in {"下跌", "持平", "上涨"}
+        assert item["pressure"] in {"显著承压", "承压", "未触发"}
+        assert item["realized_weight"] == pytest.approx(1.0)
+        assert item["vol20"] > 0
+        assert "state" not in item and "risk_model" not in item
         assert item["low_minus_high_beta"]["1"] == -item["spreads"]["beta"]["1"]
     assert not list(Path("mirror").rglob("CURRENT.json"))
     assert not list(Path("mirror").rglob("risk_model.json"))
