@@ -224,3 +224,104 @@ def test_no_report_downgrade(tmp_path):
     with pytest.raises(ValueError, match="newer"):
         post(tmp_path, "partial", dict(data, status="partial"))
     assert (tmp_path / "latest/market.md").read_text() == "example\n"
+
+
+def test_public_bulletin_never_uses_drive(tmp_path, monkeypatch, capsys):
+    import tools.brief as bulletin
+
+    now = datetime.now(bulletin.TZ)
+    axis = {now.date() - timedelta(days=i): 100 + i for i in range(80)}
+    monkeypatch.setattr(bulletin, "fetch", lambda code: axis)
+    monkeypatch.setenv("RCLONE_CONFIG", str(tmp_path / "private.conf"))
+    (tmp_path / "private.conf").write_text("private-marker")
+    root = tmp_path / "reports"
+    for mode in ["daily", "weekly", "monthly"]:
+        bulletin.brief(root, mode)
+    files = {p.name: p.read_text() for p in (root / "latest").iterdir()}
+    assert json.loads(files["market.json"])["status"] == "index_only"
+    assert {"weekly.md", "monthly.md"} <= files.keys()
+    assert "private-marker" not in str(files) + capsys.readouterr().out
+    bulletin.brief(root)
+    assert (root / "latest/market.md").read_text() == files["market.md"]
+
+
+def test_drive_job_never_creates_public_files(tmp_path, monkeypatch, shared, capsys):
+    from tools import cloud, fulla, publish as writer
+    from market_risk import release
+
+    class LocalLake:
+        def __init__(self, root, cache):
+            self.store = Store(root, cache)
+            self.id = "private-snapshot"
+            self.short_industry = False
+
+        def calendar(self, now):
+            return ["2024-06-28"], str(now.date() + timedelta(days=2))
+
+        def panels(self, sessions, folder):
+            return {key: (shared.parent / "panel.parquet", "") for key in ("broad", "csi1000")}
+
+    def replay(panel, out, day, shared=True):
+        assert shared and day == "2024-06-28"
+        shutil.copytree(panel.parent / "run", out)
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config").touch()
+    for k, v in {
+        "MODE": "daily",
+        "LAKE": "source",
+        "OUTPUT": "drive",
+        "RCLONE_CONFIG": "config",
+        "GITHUB_RUN_ID": "222",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_SHA": "demo",
+        "PREVIEW": "true",
+    }.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(fulla, "Lake", LocalLake)
+    monkeypatch.setattr(release, "run", replay)
+    monkeypatch.setattr(writer, "bundle", lambda *a, **kw: bundle(*a, render_pdf=False))
+    cloud.main()
+    assert not (tmp_path / "drive").exists()
+    monkeypatch.setenv("PREVIEW", "false")
+    cloud.main()
+    cloud.main()
+    assert not (tmp_path / "reports").exists()
+    assert not (tmp_path / "local/summary").exists()
+    assert "private-snapshot" not in capsys.readouterr().out
+    c = open_client(tmp_path / "drive")
+    assert len(c.records) == 1 and c.market.latest()["source_snapshot"] == "private-snapshot"
+
+
+def test_index_rejects_corrupt_order_and_cross_release(tmp_path, shared):
+    from market_risk_client import validate_index
+
+    stage, store, item = packaged(tmp_path, shared)
+    publish(store, stage, item, *current(store))
+    _, index = current(store)
+    stamp = index["releases"][0]
+    with pytest.raises(ValueError):
+        validate_index(dict(index, releases=[stamp, stamp]))
+    with pytest.raises(ValueError):
+        validate_index(dict(index, releases=[dict(stamp, path="other/manifest.json")]))
+    with pytest.raises(ValueError):
+        validate_index(dict(index, releases=[]))
+    index["releases"][0]["source"] = "changed"
+    store.path("CURRENT.json").write_text(json.dumps(index))
+    with pytest.raises(ValueError, match="invalid release"):
+        open_client(store.root).risk.latest()
+
+
+def test_incomplete_pool_cannot_publish(tmp_path, shared):
+    now = datetime.now(timezone.utc)
+    with pytest.raises(ValueError, match="both universes"):
+        bundle(
+            {"broad": shared},
+            tmp_path / "out",
+            "daily",
+            "fixture",
+            now,
+            now + timedelta(hours=5),
+            "single",
+            "rev",
+        )

@@ -4,14 +4,17 @@
 
 ## 先看数据状态
 
-先读 reports 分支的 latest/status.json，再看最新报告内的日期。代码、报告、数据分开管理。main 存源码和测试，reports 存可阅读的研究摘要，Drive 保存全量研究版本。GitHub 归档仅含汇总信息。仓库保持私有。
+仓库已公开。每次先核对 reports 分支的 latest/status.json 和报告交易日期。公开任务只使用腾讯指数行情，GitHub 的报告、摘要、附件均不读取 Drive 结果。Drive 任务运行在独立的机器上，仓库权限为只读。密钥、模型输出、私有报告和数据错误详情不会通过该任务发布到 GitHub。公开 Issue 仅记录任务类型和运行链接。
 
-|状态|可以做什么|对 CURRENT.json 的影响|
+|查看位置|状态|含义|
 |---|---|---|
-|index_only|未配置 Drive 时查看腾讯公开指数、相对表现、波动与回撤|无|
-|partial|历史行业覆盖不足时查看当日上涨占比和九个原始风格的分组差，任务会告警|无|
-|failed|查看最近一次成功的报告日期和失败任务日志|计算或校验失败不推进。若 Drive 成功后 Git 发布失败，重跑会修复摘要|
-|verified|阅读两套研究结果，按固定版本读取风险模型|只有正式日报允许推进|
+|reports/latest/status.json|index_only|公开指数简报可读，无法据此判断 Drive 模型是否就绪|
+|reports/latest/status.json|failed|上一次公开简报生成失败，需核对保留报告的交易日|
+|Drive operations|partial|行业历史不足，只读观察值，未更新最新模型|
+|Drive 发布清单|verified|完整研究包通过校验，只有正式日报能推进 CURRENT.json|
+|Drive 发布清单|replay|历史重建，未纳入当前版本索引|
+
+只有原仓库 main 分支的计划任务、手工触发和预设的上游事件可以运行发布任务。拉取请求仅执行只读 CI。CI 会对已拉取的全分支历史运行 Gitleaks，校验工作流语法，并测试公开简报与 Drive 数据隔离。收录任何新的 Actions 依赖时，固定完整提交哈希，核实来源。
 
 公开指数版在上海时间 16 时前排除当天行情，以沪深 300 的交易日对齐。至少要求中证 1000、沪深 300 和第三个指数，缺失单列。最长容许 14 个日历日的休市或延迟，日期取自源数据。连续重跑同一份指数数据只保留一次提交。完整模型以 FullA 的交易日历为准，禁止用旧行情冒充应有的收盘日。
 
@@ -24,7 +27,7 @@
 |GDRIVE_LAKE_PATH|gdrive:Shared_Quant_Market_Data_FullA|只读输入|
 |GDRIVE_RISK_PATH|gdrive:Shared_Quant_Market_Risk|独立输出|
 
-下一次任务自动识别配置。首次手工验收可运行 Daily market，勾选 preview 只读并计算。取消勾选后正式发布。查看任务摘要及两个股票池的覆盖、时间和版本。核对 CURRENT.json、清单摘要和最新研报日期，再用下方客户端读取。只有完整验收通过才能把该版本作为其他项目的研究输入。Drive 中的数据权限需要独立管理。
+下一次任务自动识别配置。首次手工验收可运行 Daily market，勾选 preview 只读并计算。取消勾选后正式发布。查看 Run isolated Drive research 步骤，确认执行成功且没有跳过。到 Drive 检查两个股票池的覆盖、时间和版本。核对 CURRENT.json、清单摘要和最新研报日期，再用下方客户端读取。只有完整验收通过才能把该版本作为其他项目的研究输入。Drive 中的数据权限需要独立管理。
 
 ## 调度与补跑
 
@@ -34,7 +37,7 @@
 - 周一至周五 21:47、23:47 以及周二至周六 07:17、09:07 独立检查。即使上游查询失败也会运行。休市沿用最近实际收盘日，同一上游快照、同一日期和同一代码版本直接复用。
 - 周日 10:17 运行 [周报](https://github.com/yuping322/market-risk-engine/actions/workflows/weekly-research.yml)。周一至周五 23:37 检查 [月报](https://github.com/yuping322/market-risk-engine/actions/workflows/monthly-calibration.yml)，完整模式按当月首个交易日，指数模式按本月首份可用简报。手动运行会强制生成。风险候选模型只展示样本外比较，不会自动替换。
 - [历史回放](https://github.com/yuping322/market-risk-engine/actions/workflows/backfill.yml) 的 start、end 都要填已收盘的交易日，含首尾，单次不超过 20 个交易日。按当前固定快照重建历史，标记 replay。不会改动 CURRENT 或实时历史索引。未授权 Drive 时该任务拒绝运行。
-- 所有写任务共用一个并发组。异常按任务类型更新同一个 GitHub Issue，恢复后自动关闭。任务摘要保留 14 天。先看对应 Actions 运行，再按需重跑失败任务。不能以回放恢复 CURRENT。研究复现使用旧版本 ID 与当时的 as_of。
+- Drive 写入串行执行，公开报告按日、周、月分别控制并发。异常按任务类型更新同一个 GitHub Issue，恢复后自动关闭。公开简报附件保留 14 天。先看对应 Actions 运行，再按需重跑失败任务。不能以回放恢复 CURRENT。研究复现使用旧版本 ID 与当时的 as_of。
 
 ## 完整数据契约
 
