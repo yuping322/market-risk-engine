@@ -150,6 +150,7 @@ def bundle(runs, stage, mode, snapshot, known, deadline, release_id, revision, r
             "forecast_pairs",
             "style_evidence",
             "calibration",
+            "calibration_audit",
             "weekly",
             "daily_quality",
         ):

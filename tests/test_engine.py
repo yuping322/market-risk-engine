@@ -227,3 +227,53 @@ def test_tilt_direction(study):
     assert (low - s.x.benchmark) @ s.B.beta < 0
     assert (small - s.x.benchmark) @ s.B["size"] < 0
     assert (small - s.x.benchmark) @ s.B.momentum > 0
+
+
+def test_structure_cannot_hide_pressure():
+    from market_risk.market import axes
+
+    f = pd.DataFrame(
+        dict(
+            state=["平静", "抱团上行"],
+            benchmark=[-0.0485, -0.018],
+            breadth=[0.06, 0.24],
+            turnover=[1.0, 1.0],
+            coverage=1.0,
+            realized_weight=1.0,
+            vol20=0.01,
+            flow_n=100,
+            limit_n=100,
+            rotation="混合",
+        )
+    )
+    out = axes(f)
+    assert out.state.equals(f.state)
+    assert list(out.pressure) == ["显著承压", "承压"]
+    assert out.direction.eq("下跌").all()
+    assert out.liquidity.eq("未知").all()
+
+
+def test_calibration_matches_and_no_future():
+    from market_risk.validation import diagnostics
+
+    d = pd.date_range("2024-01-01", periods=22)
+    x = pd.DataFrame(
+        dict(
+            benchmark=[0.01, -0.01] * 10 + [-0.05, 0.02],
+            realized_weight=[1.0] * 20 + [0.97, 1.0],
+            calibration_reason=["warmup"] * 20 + ["incomplete_weight", "included"],
+        ),
+        index=d,
+    )
+    pairs = pd.DataFrame(
+        [
+            dict(date=d[-1], book=k, model="ewma", sigma=0.01, realized=0.02)
+            for k in ("benchmark", "small", "low_beta")
+        ]
+    )
+    a, c = diagnostics(x, pairs)
+    assert c["extreme_days"] == 1 and c["extreme_included"] == 0
+    assert a.missing_weight.iloc[-2] == pytest.approx(0.03)
+    assert a.trailing20.iloc[-1] == pytest.approx(x.benchmark.iloc[1:-1].std())
+    assert c["common_day_scores"]["small"]["n"] == 1
+    assert not diagnostics(x, pairs.iloc[:2])[0].common_day.any()

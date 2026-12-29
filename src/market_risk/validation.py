@@ -121,3 +121,43 @@ def evidence(study):
     else:
         result["q_bh"] = np.nan
     return result
+
+
+def diagnostics(daily, pairs):
+    """Keep unmatched days, report matched-day EWMA vs trailing volatility separately."""
+    audit = daily[["benchmark", "realized_weight", "calibration_reason"]].copy()
+    audit["missing_weight"] = (1 - audit.realized_weight).clip(lower=0)
+    audit["extreme"] = audit.benchmark.abs() >= 0.03
+    audit["trailing20"] = audit.benchmark.shift(1).rolling(20).std()
+    books = ["benchmark", "small", "low_beta"]
+    selected = pairs.loc[pairs.model.eq("ewma") & pairs.book.isin(books)]
+    joined = selected.pivot(index="date", columns="book", values=["sigma", "realized"])
+    joined = joined.reindex(
+        index=audit.index, columns=pd.MultiIndex.from_product([["sigma", "realized"], books])
+    )
+    joined.columns = ["_".join(t) for t in joined.columns]
+    audit = audit.join(joined)
+    match = (
+        audit[joined.columns].notna().all(axis=1)
+        & audit.trailing20.gt(0)
+        & audit.calibration_reason.eq("included")
+    )
+    audit["common_day"] = match
+    audit.index.name = "date"
+    metrics = {}
+    for k in [*books, "trailing20"]:
+        forecast = audit["sigma_" + k] if k in books else audit.trailing20
+        actual = audit["realized_" + k] if k in books else audit.realized_benchmark
+        z2 = (actual[match] / forecast[match]) ** 2
+        metrics[k] = dict(
+            n=len(z2),
+            rms=float(np.sqrt(z2.mean())),
+            qlike=float((np.log(forecast[match] ** 2) + z2).mean()),
+        )
+    return audit, dict(
+        sessions=len(audit),
+        reasons=audit.calibration_reason.value_counts().to_dict(),
+        extreme_days=int(audit.extreme.sum()),
+        extreme_included=int((audit.extreme & audit.calibration_reason.eq("included")).sum()),
+        common_day_scores=metrics,
+    )

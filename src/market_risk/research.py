@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 from .model import features, snapshot, fit, covariance
 from .validation import candidates, evaluate_day, summarize
-from .market import observe, regimes, rotation
+from .market import axes, observe, regimes, rotation
 
 
 @dataclass
@@ -41,6 +41,9 @@ def estimate(data, days=180):
             obs, sec = observe(prior, raw)
             industries.append(sec.assign(date=day))
             obs.update(date=day, model_n=s.meta["model_n"], coverage=s.meta["weight_covered"])
+            observed = raw.r.reindex(prior.x.index).notna()
+            obs["realized_weight"] = float(prior.x.benchmark[observed].sum())
+            obs["calibration_reason"] = "warmup" if len(fac) < 60 else "risk_unavailable"
             try:
                 f, u, quality = fit(prior, raw)
                 fac[day], res[day] = f, u
@@ -54,7 +57,9 @@ def estimate(data, days=180):
                         issues.append({"date": str(day.date()), "candidate": str(err)})
                     # Do not use today's return when forecasting today's risk.
                     w = prior.x.benchmark
+                    obs["calibration_reason"] = "incomplete_weight"
                     if w.reindex(u.index).sum() > 0.999999:
+                        obs["calibration_reason"] = "included"
                         a = prior.B.T @ w
                         cal.append(
                             dict(
@@ -64,6 +69,7 @@ def estimate(data, days=180):
                             )
                         )
             except ValueError as e:
+                obs["calibration_reason"] = "fit_failed"
                 issues.append({"date": str(day.date()), "fit": str(e)})
             market.append(obs)
         recent.append(s)
@@ -76,7 +82,7 @@ def estimate(data, days=180):
                 risk = covariance(s, factors, residuals)
             except ValueError as e:
                 issues.append({"date": str(day.date()), "risk": str(e)})
-    daily = regimes(pd.DataFrame(market).set_index("date"))
+    daily = axes(regimes(pd.DataFrame(market).set_index("date")))
     factors = pd.DataFrame(fac).T.reindex(daily.index)
     residuals = pd.DataFrame(res).T.reindex(daily.index)
     ret = x.r.unstack().loc[dates[-days - 1 :]]

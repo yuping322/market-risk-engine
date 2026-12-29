@@ -95,3 +95,17 @@ assert pinned.risk.latest()["schema_version"] == "risk_model/2.0"
 |equity-valuation-risk|风险结构和行业轮动|
 
 上述入口只返回数据，未改动任何下游决策、准入或下单逻辑。禁止直接把 GitHub 指数简报当作风险模型输入。
+
+## 发布回读与研究字段
+
+Actions 摘要的 Drive 行区分 missing_config、preview_only、verified_current、verified_existing、archive_only、not_due 和 failed。预览缺配置会失败。日报在更新 CURRENT 或复用版本后，从两个股票池分别读回当前市场快照和风险模型，检查版本、摘要和截止时点。跳过和仅归档的任务不能作为新日报凭证。公开分支始终只给指数结果。
+
+完整快照 metrics 的 direction 取当日基准收益符号，structure 为旧 state 的结构释义。pressure 在跌幅至少 3% 或上涨占比不足一成时为显著承压，跌幅至少 2%、上涨占比不足三成或二十日日波动高于 2% 时为承压。rotation 描述风格，liquidity 以换手中位数相对过去二十日中位数的 0.7、1.3 倍划分。data_quality 标记数据缺口。均为描述性规则，未经预测能力验证。
+
+calibration_audit 按实现日保留预热、模型不可用、拟合失败、权重缺失和入样原因。missing_weight 相对于前一日建模基准。calibration.common_day_scores 仅用基准、小盘、低 Beta 均有 EWMA 预测且基准过去二十日波动可用的日期。比较基准 EWMA 与滞后波动，分开报告两个风格篮子。无共同日期时均方根与损失为空。
+
+## 只读模拟组合检查
+
+运行 `python -m tools.overlap --holdings books.csv --fills fills.csv --out local/review`。持仓列为 date、book、symbol、weight（净值占比），可附 pb_q、vol20_q（0 至 1 分位），缺失单列。各账按净值和已投资部分分别比较，重叠取同一标的较小权重之和。低市净率与低波动分位均不超过三分之一计共同暴露。不要合并母子账。不同日期各自计算。
+
+可选成交列为 date、book、symbol、side（buy 或 sell）、filled_shares、filled_notional、capacity_shares。按账、日、标的和方向预先汇总，假定同日同向共用最小容量，比较独立与共享的成交金额加权缺口。结果仅反映按历史成交比例放大的模拟压力。输入和结果保留本机，不进入发布工作流。

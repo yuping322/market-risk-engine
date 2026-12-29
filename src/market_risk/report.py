@@ -226,7 +226,7 @@ def render(study, styles, state, books, header, calibration, theme, errors):
     )
     heading(4, "市场状态与历史类比")
     doc.append(
-        f"<p><strong>{d.state}</strong>　持续 {d.duration} 日。风格信号 {d.rotation}。低 Beta 五日标准分 {fmt(d.low_beta_z)}，小盘 {fmt(d.smb_z)}。滞后一日 SHIBOR 1W {fmt(d.shibor_1w)}%。行业离散度标准分 {fmt(d.dispersion_z)}，20 日小减大累计差 {pct(d.smb20)}。历史相似日只选取已兑现的样本。</p>"
+        f"<p><strong>{d.direction} · {d.pressure}</strong>　换手{d.liquidity}，数据{d.data_quality}。结构{d.structure}（原代码 {d.state}）持续 {d.duration} 日。风格信号 {d.rotation}。低 Beta 五日标准分 {fmt(d.low_beta_z)}，小盘 {fmt(d.smb_z)}。滞后一日 SHIBOR 1W {fmt(d.shibor_1w)}%。行业离散度标准分 {fmt(d.dispersion_z)}，20 日小减大累计差 {pct(d.smb20)}。历史相似日只选取已兑现的样本。</p>"
     )
     add(
         ["状态切换至", "独立窗口数", "随后五日均值", "中位数", "最差", "最好"],
@@ -248,7 +248,7 @@ def render(study, styles, state, books, header, calibration, theme, errors):
         )
     heading(5, "风险预测复核")
     doc.append(
-        f"<p>前一日风险预测与次日完整基准收益配对 {calibration['n']} 次。标准化收益均方根 {fmt(calibration['rms'])}，参考值 1。该统计不证明未来表现。</p>"
+        f"<p>研究 {calibration['sessions']} 日，基准绝对涨跌至少 3% 的 {calibration['extreme_days']} 日中纳入 {calibration['extreme_included']} 日。前一日风险预测与次日完整基准收益配对 {calibration['n']} 次。标准化收益均方根 {fmt(calibration['rms'])}，参考值 1。该统计不证明未来表现。</p>"
     )
     grid = study.validation[1]
     if not grid.empty:

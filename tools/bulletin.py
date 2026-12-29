@@ -8,6 +8,8 @@ from market_risk.report import LABELS, pct, fmt
 def alerts(o):
     m = o["metrics"]
     warnings = []
+    if m["pressure"] in ("承压", "显著承压"):
+        warnings.append(m["pressure"])
     if m["breadth"] < 0.3:
         warnings.append("上涨家数不足三成")
     if m["vol20"] > 0.02:
@@ -37,7 +39,9 @@ def report(o, root, mode):
     text = [
         f"## {o['universe']} · {label}　{day}",
         "",
-        f"**{m['state']}**，持续 {m['duration']} 个交易日。上一交易日为{prev.state}。风格判断为{m['rotation']}。",
+        f"**{m['direction']} · {m['pressure']}**　换手{m['liquidity']}，风格{m['rotation']}，数据{m['data_quality']}。",
+        f"结构{m['structure']}，持续 {m['duration']} 个交易日。上一交易日为{prev.structure}。原分类「{m['state']}」仅供结构回溯。",
+        f"基准校准纳入 {o['calibration']['n']} / {o['calibration']['sessions']} 日，绝对涨跌至少 3% 的日期纳入 {o['calibration']['extreme_included']} / {o['calibration']['extreme_days']} 日。",
         f"基准 {pct(m['benchmark'])}，等权 {pct(m['equal'])}，上涨占比 {pct(m['breadth'])}，较前日变化 {pct(m['breadth'] - prev.breadth)}。",
         "",
         "观察提示　" + ("、".join(alerts(o)) or "未触发预设的广度、波动和覆盖提示。"),

@@ -194,3 +194,20 @@ def test_dividend_spread_is_invariant_to_order():
     assert fractional_spread(x, y) == pytest.approx(14)
     assert fractional_spread(x[::-1], y[::-1]) == pytest.approx(14)
     assert np.isnan(fractional_spread(x * 0, y))
+
+
+def test_offline_shared_limits_and_unknown_style():
+    from tools.overlap import holdings, stress
+
+    x = pd.DataFrame(dict(date="2026-12-21", book=["a", "b"], symbol="X", weight=[0.5, 0.7]))
+    out = holdings(x)
+    assert out["overlap"].iloc[0].nav_overlap == 0.5
+    assert out["exposure"].query("exposure=='unknown'").invested.eq(1).all()
+    f = x.assign(side="buy", filled_shares=70, capacity_shares=100, filled_notional=700)
+    s = stress(f)["stress"].query("capacity==1 and scale==1")
+    assert list(s.breaches) == [0, 1]
+    assert s.iloc[1].shortfall == pytest.approx(40 / 140)
+    f.loc[0, "side"] = "sell"
+    assert len(stress(f)["capacity_groups"]) == 2
+    with pytest.raises(ValueError):
+        stress(pd.concat([f, f]))

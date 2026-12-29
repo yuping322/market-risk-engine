@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 from . import __version__
 from .books import portfolios
-from .validation import evidence
+from .validation import diagnostics, evidence
 from .market import history, themes, indicators
 from .model import export_risk
 from .report import render
@@ -139,7 +139,9 @@ def run(
     tests = evidence(study)
     state = history(study.daily)
     cal = study.calibration
+    audit, counts = diagnostics(study.daily, study.validation[0])
     score = {
+        **counts,
         "n": len(cal),
         "rms": np.sqrt(((cal.realized / cal.predicted) ** 2).mean()) if len(cal) else None,
     }
@@ -158,6 +160,7 @@ def run(
         csv("industry", study.sectors)
         csv("styles", style)
         csv("calibration", cal)
+        csv("calibration_audit", audit, True)
         csv("model_validation", study.validation[1])
         csv("forecast_pairs", study.validation[0])
         csv("style_evidence", tests)

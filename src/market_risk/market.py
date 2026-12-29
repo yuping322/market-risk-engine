@@ -311,3 +311,46 @@ def indicators(study):
                 "sample_size": int(sample.count()),
             }
     return measures
+
+
+def axes(frame):
+    """Descriptive flags only. Preserve historical state and event definitions."""
+    x = frame.copy()
+    r, breadth = x.benchmark, x.breadth
+    x["direction"] = np.select([r.isna(), r < 0, r > 0], ["未知", "下跌", "上涨"], default="持平")
+    x["structure"] = x.state.replace(
+        {
+            "平静": "常规分化",
+            "抱团上行": "低分化、小盘相对偏强",
+            "轮动投机": "高分化、小盘相对偏弱",
+            "防御": "分化偏高、小盘相对偏弱",
+        }
+    )
+    x["pressure"] = np.select(
+        [
+            (r <= -0.03) | (breadth < 0.1),
+            (r <= -0.02) | (breadth < 0.3) | (x.vol20 > 0.02),
+            r.isna() | breadth.isna() | x.vol20.isna(),
+        ],
+        ["显著承压", "承压", "未知"],
+        default="未触发",
+    )
+    ref = x.turnover.shift(1).rolling(20).median()
+    x["turnover_relative"] = x.turnover / ref.where(ref > 0)
+    ratio = x.turnover_relative
+    x["liquidity"] = np.select(
+        [ratio.isna(), ratio < 0.7, ratio > 1.3], ["未知", "缩量", "放量"], default="常态"
+    )
+    x["data_quality"] = np.where(
+        (x.coverage >= 0.97)
+        & (x.realized_weight >= 0.999999)
+        & x.flow_n.gt(0)
+        & x.limit_n.gt(0)
+        & ratio.notna()
+        & x.rotation.ne("预热")
+        & x.state.ne("预热")
+        & x.pressure.ne("未知"),
+        "完整",
+        "需核对",
+    )
+    return x

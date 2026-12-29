@@ -85,6 +85,8 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    outputs:
+      status: ${{ steps.compute.outputs.result || steps.source.outputs.status }}
     concurrency:
       group: market-risk-single-writer
       cancel-in-progress: false
@@ -94,6 +96,7 @@ jobs:
         env:
           CONF: ${{ secrets.RCLONE_CONF }}
           MODE: ${{ inputs.mode }}
+          PREVIEW: ${{ inputs.preview }}
         run: |
           if [[ -n "$CONF" ]]; then
             echo full=true >> "$GITHUB_OUTPUT"
@@ -101,7 +104,9 @@ jobs:
             echo "::error::Backfill requires RCLONE_CONF"
             exit 1
           else
-            echo "Drive not configured. Skipping private research." >> "$GITHUB_STEP_SUMMARY"
+            echo status=missing_config >> "$GITHUB_OUTPUT"
+            echo "::warning::Drive missing_config. No private release."
+            if [[ "$PREVIEW" == true ]]; then exit 1; fi
           fi
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         if: steps.source.outputs.full == 'true'
@@ -118,6 +123,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=4 install -y -qq rclone fonts-noto-cjk
           python -m pip install -q -e . -c tools/cloud-constraints.txt
       - name: Run isolated Drive research
+        id: compute
         if: steps.source.outputs.full == 'true'
         env:
           CONF: ${{ secrets.RCLONE_CONF }}
@@ -141,6 +147,11 @@ jobs:
             echo "::error::Drive research failed. Check configuration and data coverage. Private output withheld."
             exit 1
           fi
+      - name: Report Drive outcome
+        if: always()
+        env:
+          RESULT: ${{ steps.compute.outputs.result || steps.source.outputs.status || 'failed' }}
+        run: echo "Drive · $RESULT" >> "$GITHUB_STEP_SUMMARY"
   incident:
     needs: [bulletin, drive]
     if: >-
@@ -156,6 +167,7 @@ jobs:
     steps:
       - name: Track incident
         env:
+          DRIVE: ${{ needs.drive.outputs.status }}
           GH_TOKEN: ${{ github.token }}
           RESULT: ${{ contains(needs.*.result, 'failure') && 'failure' || 'success' }}
         run: |
@@ -166,6 +178,6 @@ jobs:
           if [[ "$RESULT" == failure ]]; then
             if [[ -z "$issue" ]]; then gh issue create -t "$title" -b "$url"
             else gh issue comment "$issue" -b "$url"; fi
-          elif [[ -n "$issue" ]]; then
+          elif [[ -n "$issue" && "$DRIVE" =~ ^(verified_current|verified_existing|archive_only)$ ]]; then
             gh issue close "$issue" -c "Recovered $url"
           fi
