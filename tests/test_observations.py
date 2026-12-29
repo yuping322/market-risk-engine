@@ -91,9 +91,57 @@ def test_batched_paths(tmp_path, monkeypatch):
 
     monkeypatch.setattr(fulla.subprocess, "run", copy)
     lake.prefetch("2025-01-01", "2024-01-01", "2026-01-01", True)
-    assert len(keys) == 9
+    assert len(keys) == 12
     assert not any("2019" in k or "other" in k for k in keys)
     lake.doc["partitions"][0]["path"] = "../other"
     with pytest.raises(ValueError, match="path"):
         lake.prefetch("2025-01-01", "2024-01-01", "2026-01-01", True)
     assert cloud.category(ValueError("sensitive")) == "other"
+
+
+def test_old_fulla_writer_sources(tmp_path):
+    import pandas as pd
+    from market_risk_client import sha
+
+    fields = pd.DataFrame(dict(field=["symbol", "date"], state="UNKNOWN_LEGACY", source_id="fulla.parquet"))
+    for bad in [
+        fields.iloc[:1],
+        fields.assign(source_id=["fulla.parquet", "x"]),
+        fields.assign(source_id=None),
+        fields.assign(field="date"),
+        fields.assign(state="other"),
+    ]:
+        with pytest.raises(ValueError):
+            fulla.legacy_fields(bad.to_parquet(index=False), ["symbol", "date"])
+    quotes = tmp_path / "quotes.parquet"
+    pd.DataFrame({"symbol": ["TEST"], "date": ["2025-01-02"]}).to_parquet(quotes, index=False)
+    checksum = sha(quotes)
+    version = "v_" + checksum[:24]
+    base = "canonical/dataset=stock_daily/partition=2025/version=" + version
+    folder = tmp_path / base
+    folder.mkdir(parents=True)
+    quotes.rename(folder / "data.parquet")
+    (folder / "_COMMITTED").write_text(checksum)
+    part = dict(dataset="stock_daily", partition_value="2025", version_id=version, path=base)
+    prov = dict(
+        part,
+        source="fulla.parquet",
+        contract_version="1.0.0",
+        checksum=checksum,
+        provenance_state="UNKNOWN_LEGACY",
+    )
+    meta = folder / "provenance.json"
+    meta.write_text(json.dumps(prov))
+    lake = fulla.Lake.__new__(fulla.Lake)
+    lake.store = Store(tmp_path)
+    lake.partitions = {}
+    lake.doc = dict(metadata=dict(source="FullA"), partitions=[part])
+    with pytest.raises(FileNotFoundError):
+        lake.read("stock_daily")
+    fields.to_parquet(folder / "field_state.parquet", index=False)
+    assert len(lake.read("stock_daily")) == 1
+    assert "field_state_sha256" in lake.partitions["stock_daily/2025"]
+    for ids in [None, [], ["fulla.parquet", "other"]]:
+        meta.write_text(json.dumps(dict(prov, source_ids=ids)))
+        with pytest.raises(ValueError, match="mixed"):
+            lake.read("stock_daily")

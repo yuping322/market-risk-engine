@@ -26,3 +26,7 @@
 [逐项处置表](factor-disposition.csv) 交叉核对 [133 个输入](factor-inputs.csv)、[21 维配置](dimension-plan.csv) 和 [当前输出](migration-status.csv)。旧市场维度使用 120 个名称，旧 Barra 使用 19 个，交集 6 个。方向按旧维度分别记录，同名和共享信号按新输出去重。空映射的 Macro 和 Analyst 保留在维度表。当前记录 27 项重估、35 项合并、33 项代理、38 项停用。处置说明研究用途，同名项也没有逐值等效结论。
 
 执行 `python -m tools.catalog` 重新生成。执行 `python -m tools.catalog --check` 核对产物。回归测试见 [清单错配](../tests/test_catalog.py) 和 [数据边界](../tests/test_data.py)。清单只依赖本仓 CSV，不导入旧项目。
+
+### 旧版 FullA 分区
+
+[旧写入器](https://github.com/yuping322/quant-data-platform/blob/ca6b179/scripts/fulla_snapshot.py) 在 provenance 中只声明来源和历史状态，逐列来源保留在 field_state.parquet。只在汇总字段 source_ids 完全不存在时启用这个适配。要求快照来源 FullA、分区来源 fulla.parquet、版本相符、状态 UNKNOWN_LEGACY，逐字段与实际列一一对应且全部同源。将字段表摘要记录到分区回执。显式空来源、混合来源、缺列、重复列和缺失证据仍拒绝。此校验不能证明历史数据的首次获取时间。

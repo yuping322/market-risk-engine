@@ -1,6 +1,7 @@
 """Bounded, checksum-verified FullA canonical reader. No provider or write path."""
 
 import hashlib
+from io import BytesIO
 import json
 import re
 import subprocess
@@ -67,7 +68,8 @@ class Lake:
             if part["path"] != base:
                 raise ValueError("unexpected partition path")
             keys.extend(
-                base + "/" + filename for filename in ("_COMMITTED", "provenance.json", "data.parquet")
+                base + "/" + filename
+                for filename in ("_COMMITTED", "provenance.json", "data.parquet", "field_state.parquet")
             )
         if not keys:
             return
@@ -126,7 +128,9 @@ class Lake:
             ):
                 raise ValueError("inconsistent partition")
             if name != "trading_calendar":
-                if prov.get("source") != "fulla.parquet" or prov.get("source_ids") != ["fulla.parquet"]:
+                if prov.get("source") != "fulla.parquet" or (
+                    "source_ids" in prov and prov["source_ids"] != ["fulla.parquet"]
+                ):
                     raise ValueError("unknown or mixed partition source")
                 if str(prov.get("contract_version", "")).split(".")[0] != "1":
                     raise ValueError("unknown upstream contract")
@@ -142,6 +146,16 @@ class Lake:
             )
             path = reader.fetch(base + "/data.parquet", marker)
             columns = pq.read_schema(path).names
+            if name != "trading_calendar" and "source_ids" not in prov:
+                if (
+                    self.doc.get("metadata", {}).get("source") != "FullA"
+                    or prov.get("provenance_state") != "UNKNOWN_LEGACY"
+                    or prov.get("version_id") != version
+                ):
+                    raise ValueError("unidentified legacy partition")
+                raw = reader.read(base + "/field_state.parquet")
+                legacy_fields(raw, columns)
+                self.partitions[key]["field_state_sha256"] = hashlib.sha256(raw).hexdigest()
             frame = (
                 pq.ParquetFile(path)
                 .read(
@@ -296,3 +310,18 @@ def coverage(q, days):
         first_industry_gap=next(iter(history.index[missing]), None),
         coverage_by_session=history.round(6).to_dict("index"),
     )
+
+
+def legacy_fields(payload, columns):
+    # Older FullA writer ca6b179 emitted one source record per physical column.
+    frame = pq.ParquetFile(BytesIO(payload)).read(columns=["field", "state", "source_id"]).to_pandas()
+    if (
+        frame.empty
+        or not {"field", "state", "source_id"} <= set(frame)
+        or frame.isna().any().any()
+        or frame.field.duplicated().any()
+        or set(frame.field) != set(columns)
+        or not frame.source_id.eq("fulla.parquet").all()
+        or not frame.state.eq("UNKNOWN_LEGACY").all()
+    ):
+        raise ValueError("incomplete or mixed legacy field sources")
