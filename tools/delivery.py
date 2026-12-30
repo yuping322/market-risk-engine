@@ -236,6 +236,20 @@ def delivery_status(info, finished):
     return "verified"
 
 
+def preopen_retry(info, now):
+    """Only retry missing deliverables after a verified upstream publication."""
+    errors = set(info["errors"])
+    if (
+        (now.hour, now.minute) >= (9, 30)
+        or not info.get("upstream")
+        or "retrospective_as_of" in info
+        or not errors
+        or errors - {"public", "joint"}
+    ):
+        return "none"
+    return "daily" if "joint" in errors else "reader_only"
+
+
 def main():
     now = datetime.now(TZ)
     cache = Path("local/cache")
@@ -255,7 +269,10 @@ def main():
         )
     except Exception:
         info = dict(checked_at=now.isoformat(), errors=["source"], warnings=[], research_only=True)
-    status = delivery_status(info, datetime.now(TZ))
+    finished = datetime.now(TZ)
+    status = delivery_status(info, finished)
+    if os.getenv("PREOPEN") == "true":
+        output("retry", preopen_retry(info, finished))
     info.update(schema="delivery-health/1", status=status, revision=os.environ["GITHUB_SHA"])
     output("status", status)
     output("checks", ",".join(info["errors"] + info["warnings"]) or "ok")

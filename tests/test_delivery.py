@@ -318,3 +318,23 @@ def test_scheduled_daily_cannot_reissue_expired_release(tmp_path, lake, monkeypa
     brief.save(lake.store.path("snapshots/CURRENT"), "changed")
     with pytest.raises(ValueError, match="unconfirmed"):
         cloud.main()
+
+
+@pytest.mark.parametrize(
+    "errors,expected",
+    [
+        ([], "none"),
+        (["upstream_pending", "joint"], "none"),
+        (["public", "weights_expired"], "none"),
+        (["history", "joint"], "none"),
+        (["public"], "reader_only"),
+        (["joint"], "daily"),
+        (["public", "joint"], "daily"),
+    ],
+)
+def test_preopen_probe_only_repairs_missing_outputs_before_open(errors, expected):
+    info = dict(upstream=DAY + "T20:00:00+08:00", errors=errors)
+    assert delivery.preopen_retry(info, NOW) == expected
+    assert delivery.preopen_retry(info, NOW.replace(hour=9, minute=30)) == "none"
+    assert delivery.preopen_retry(dict(info, retrospective_as_of=DAY), NOW) == "none"
+    assert delivery.preopen_retry(dict(info, upstream=None), NOW) == "none"
