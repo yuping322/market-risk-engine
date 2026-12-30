@@ -66,6 +66,7 @@ jobs:
           OUTPUT: ${{ vars.GDRIVE_RISK_PATH || 'gdrive:Shared_Quant_Market_Risk' }}
           SESSION_ONLY: ${{ inputs.session_only || false }}
           PREVIEW: ${{ inputs.preview || false }}
+          MORNING_AUDIT: ${{ github.event.schedule == '37 0 * * 1-6' || github.event.schedule == '16 1 * * 1-6' }}
           PYTHONPATH: src
           RCLONE_TPSLIMIT: '6'
         run: |
@@ -93,7 +94,9 @@ jobs:
           if [[ "$STATUS" != verified ]]; then echo "::warning::Delivery $STATUS · $CHECKS"; fi
   incident:
     needs: check
-    if: always() && !inputs.session_only && !inputs.preview && needs.check.result != 'skipped'
+    if: >-
+      always() && !inputs.session_only && !inputs.preview && needs.check.result != 'skipped' &&
+      (needs.check.result != 'success' || needs.check.outputs.status != 'retrospective')
     uses: ./.github/workflows/incident.yml
     permissions:
       issues: write

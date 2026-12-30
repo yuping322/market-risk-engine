@@ -244,3 +244,77 @@ def test_automated_delivery_and_rejection_of_manual(tmp_path):
     store.path(folder + "market.md").write_text("broken")
     with pytest.raises(ValueError, match="digest"):
         check()
+
+
+@pytest.mark.parametrize("hour,minute", [(15, 0), (15, 53), (16, 7)])
+def test_delayed_morning_verifies_prior_delivery_without_reviving_expired_release(
+    lake, monkeypatch, tmp_path, hour, minute
+):
+    now = NOW.replace(hour=hour, minute=minute)
+    close = NOW.replace(hour=15, minute=0)
+    last_valid = close - timedelta(microseconds=1)
+
+    def calendar(at):
+        if at.hour >= 16:
+            return [DAY, "2027-01-04"], "2027-01-05"
+        return [DAY], "2027-01-04"
+
+    def joint(store, day, source, next_day, as_of):
+        if as_of >= close:
+            raise ValueError("stale release")
+        assert day == DAY and source == lake.id and as_of == last_valid
+        return dict(before_open=True, valid_until=close.isoformat())
+
+    lake.calendar = calendar
+    monkeypatch.setattr(delivery, "joint_check", joint)
+    monkeypatch.setattr(delivery, "public_check", lambda root, day, at: at.isoformat())
+    monkeypatch.setattr(delivery, "weight_day", lambda source, day: datetime.fromisoformat(DAY).date())
+    monkeypatch.setattr(
+        delivery,
+        "pin",
+        lambda store: dict(id="history", metadata=dict(through=DAY, observed_at=lake.created.isoformat())),
+    )
+    info = delivery.inspect(lake, Store(tmp_path), tmp_path, now, morning=True)
+    assert delivery.delivery_status(info, now) == "retrospective"
+    assert info["public"] == info["retrospective_as_of"] == last_valid.isoformat()
+    assert info["checked_at"] == now.isoformat()
+    assert info["day"] == DAY
+    manual = delivery.inspect(lake, Store(tmp_path), tmp_path, now)
+    assert "joint" in manual["errors"] and delivery.delivery_status(manual, now) == "failed"
+    # Do not mask a broken receipt, even in a historical inspection.
+    brief.save(lake.store.path("snapshots/CURRENT"), "changed")
+    broken = delivery.inspect(lake, Store(tmp_path), tmp_path, now, morning=True)
+    assert "upstream" in broken["errors"] and delivery.delivery_status(broken, now) == "failed"
+
+
+def test_check_finishing_at_expiry_cannot_close_an_incident():
+    close = NOW.replace(hour=15, minute=0)
+    info = dict(
+        joint=dict(valid_until=close.isoformat()), checked_at=NOW.isoformat(), errors=[], warnings=[]
+    )
+    assert delivery.delivery_status(info, NOW) == "verified"
+    assert delivery.delivery_status(info, close) == "retrospective"
+    assert info["retrospective_as_of"] == NOW.isoformat()
+
+
+def test_scheduled_daily_cannot_reissue_expired_release(tmp_path, lake, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    Path("config").touch()
+    for name, value in dict(
+        MODE="daily",
+        LAKE="input",
+        OUTPUT="out",
+        RCLONE_CONFIG="config",
+        GITHUB_EVENT_NAME="schedule",
+        PREVIEW="false",
+    ).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(fulla, "Lake", lambda *args: lake)
+    monkeypatch.setattr(
+        cloud, "datetime", type("Clock", (datetime,), {"now": lambda tz: NOW.replace(hour=15)})
+    )
+    assert cloud.main() == "waiting_upstream"
+    assert not Path("out").exists()
+    brief.save(lake.store.path("snapshots/CURRENT"), "changed")
+    with pytest.raises(ValueError, match="unconfirmed"):
+        cloud.main()

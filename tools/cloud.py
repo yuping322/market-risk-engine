@@ -66,6 +66,15 @@ def main():
             if mode == "daily" and os.environ.get("EARLY") == "true" and not preview:
                 return "waiting_upstream"
             raise
+    # A delayed daily retry can land after the 15:00 expiry but before the
+    # 16:00 data cutoff. It cannot verify or reissue yesterday's release.
+    if (
+        mode == "daily"
+        and not preview
+        and os.getenv("GITHUB_EVENT_NAME") == "schedule"
+        and now >= datetime.fromisoformat(next_day + "T15:00:00").replace(tzinfo=TZ)
+    ):
+        return "waiting_upstream"
     revision = os.environ["GITHUB_SHA"]
     from market_risk.provenance import runtime, tree
     from .products import promote

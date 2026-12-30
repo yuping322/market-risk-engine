@@ -109,11 +109,23 @@ def weight_day(lake, day):
     return selected.date.max().date()
 
 
-def inspect(lake, store, public, now):
+def inspect(lake, store, public, now, *, morning=False):
     errors, warnings = [], []
     info = dict(checked_at=now.isoformat(), errors=errors, warnings=warnings, research_only=True)
     try:
         closed, next_day = lake.calendar(now)
+        as_of = now
+        close = now.replace(hour=15, minute=0, second=0, microsecond=0)
+        today = now.date().isoformat()
+        # A queued morning audit may arrive after the joint release has expired.
+        # Check its last *historically* valid instant, never extend its lifetime.
+        # A newer upstream snapshot must be inspected with its real clock.
+        if morning and now >= close and today in (closed[-1], next_day) and lake.created < close:
+            as_of = close - timedelta(microseconds=1)
+            closed, next_day = lake.calendar(as_of)
+            if next_day != today:
+                raise ValueError("unexpected expiry session")
+            info["retrospective_as_of"] = as_of.isoformat()
         day = closed[-1]
         info.update(day=day, next_session=next_day, snapshot=lake.id, calendar_until=lake.last_session)
         if (date.fromisoformat(lake.last_session) - now.date()).days <= 30:
@@ -131,9 +143,9 @@ def inspect(lake, store, public, now):
         except Exception:
             errors.append(key)
 
-    check("upstream", lambda: lake.confirm(day, now))
-    check("public", lambda: public_check(public, day, now))
-    check("joint", lambda: joint_check(store, day, lake.id, next_day, now))
+    check("upstream", lambda: lake.confirm(day, as_of))
+    check("public", lambda: public_check(public, day, as_of))
+    check("joint", lambda: joint_check(store, day, lake.id, next_day, as_of))
     if "joint" in info and not info["joint"]["before_open"]:
         warnings.append("late_open")
 
@@ -182,6 +194,10 @@ def archive(store, info, run):
             f"- 公开简报查询时间　{info.get('public', '未确认')}",
             f"- 日历最后交易日　{info.get('calendar_until', '未确认')}",
         ]
+        if "retrospective_as_of" in info:
+            lines.append(
+                f"- 补查有效期内的历史交付，截止 {info['retrospective_as_of']}。当前不可引用该版本。"
+            )
         if "joint" in info:
             item = info["joint"]
             lines += [
@@ -208,6 +224,18 @@ def output(key, value):
         print(f"{key}={value}", file=file)
 
 
+def delivery_status(info, finished):
+    if info["errors"]:
+        return "failed"
+    if info["warnings"]:
+        return "warning"
+    # A long-running check may also have crossed the expiry boundary.
+    if finished >= timestamp(info["joint"]["valid_until"]):
+        info.setdefault("retrospective_as_of", info["checked_at"])
+        return "retrospective"
+    return "verified"
+
+
 def main():
     now = datetime.now(TZ)
     cache = Path("local/cache")
@@ -222,10 +250,12 @@ def main():
         raise ValueError("overlapping roots")
     try:
         lake = Lake(root, cache, include_history=False)
-        info = inspect(lake, store, Path("public"), datetime.now(TZ))
+        info = inspect(
+            lake, store, Path("public"), datetime.now(TZ), morning=os.getenv("MORNING_AUDIT") == "true"
+        )
     except Exception:
         info = dict(checked_at=now.isoformat(), errors=["source"], warnings=[], research_only=True)
-    status = "failed" if info["errors"] else "warning" if info["warnings"] else "verified"
+    status = delivery_status(info, datetime.now(TZ))
     info.update(schema="delivery-health/1", status=status, revision=os.environ["GITHUB_SHA"])
     output("status", status)
     output("checks", ",".join(info["errors"] + info["warnings"]) or "ok")
