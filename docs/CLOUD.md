@@ -43,7 +43,7 @@
 均按上海时间。计划时间可能因 GitHub 队列延迟。
 
 - 周一至周五 20:37 及次日 06:17 提前检查 FullA 实际发布。已确认上一日回执但新数据尚未到时显示 waiting_upstream，不算当日成功，也不关闭故障单。另保留 `repository_dispatch` 事件 `qdata-published` 入口，无需接收外部参数。未修改上游仓库或配置跨仓库写令牌。
-- 周二至周六 01:17 另做一次只读检查，给任务排队留出时间。09:30 前确认上游已发布且联合版本缺失时才补跑日报。仅缺公开简报时只更新阅读入口。已交付、上游未到、检查异常或晚于开盘时不触发额外写入。计划时间不能保证开盘前完成。
+- 周二至周六 01:17、03:17、05:17 分别只读检查，覆盖夜间回补后上游快照发生变化的情况。09:30 前确认上游已发布且联合版本缺失时才补跑日报。仅缺公开简报时只更新阅读入口。已交付、上游未到、检查异常或晚于开盘时不触发额外写入。计划时间不能保证开盘前完成。
 - 周一至周五 21:47、23:47 以及周二至周六 07:17、08:03 例行核对，数据未到会失败并告警。08:03 至开盘留有 87 分钟，排队和计算仍可能超时。休市沿用最近实际收盘日。相同输入、运行环境、代码和触发类别通过回读后可复用。
 - 周日 10:17 运行 [周报](https://github.com/yuping322/market-risk-engine/actions/workflows/weekly-research.yml)。周一至周五 23:37 检查 [月报](https://github.com/yuping322/market-risk-engine/actions/workflows/monthly-calibration.yml)，完整模式按当月首个交易日，指数模式按本月首份可用简报。手动运行会强制生成。风险候选模型只展示样本外比较，不会自动替换。
 - [历史回放](https://github.com/yuping322/market-risk-engine/actions/workflows/backfill.yml) 的 start、end 都要填已收盘的交易日，含首尾，单次不超过 20 个交易日。按当前固定快照重建历史，标记 replay。不会改动 CURRENT 或实时历史索引。未授权 Drive 时该任务拒绝运行。
@@ -51,7 +51,7 @@
 
 ## 每日交付巡检
 
-[Delivery health](https://github.com/yuping322/market-risk-engine/actions/workflows/delivery-health.yml) 独立于日报，周一至周五 23:16、周一至周六 08:37 和 09:16 检查实际产物。即使日报从未启动，也可发现缺报。检查结果按上海检查日期写入 Drive 的 `health/daily/YYYY/MM/DD/<运行号>-<尝试号>/health.md` 和 `health.json`。手动运行默认 preview，只检查，不写入、不发告警。预览成功表示检查程序执行完毕，实际结果看摘要。
+[Delivery health](https://github.com/yuping322/market-risk-engine/actions/workflows/delivery-health.yml) 独立于日报，周一至周五 23:16、周一至周六 08:37 和 09:16 检查实际产物。即使日报从未启动，也可发现缺报。检查结果按上海检查日期写入 Drive 的 `health/daily/YYYY/MM/DD/<运行号>-<尝试号>/health.md` 和 `health.json`。手动运行默认 preview，只检查，不写入、不发告警。手动预览发现交付失败时任务也会失败。预警和过期后的历史复核仍单列在摘要中。盘前调用会将可补跑的检查结果交给日报任务。
 
 |摘要|如何处理|
 |---|---|

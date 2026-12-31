@@ -12,6 +12,9 @@ on:
         default: true
   workflow_call:
     inputs:
+      preopen:
+        type: boolean
+        default: false
       session_only:
         type: boolean
         required: true
@@ -72,7 +75,7 @@ jobs:
           OUTPUT: ${{ vars.GDRIVE_RISK_PATH || 'gdrive:Shared_Quant_Market_Risk' }}
           SESSION_ONLY: ${{ inputs.session_only || false }}
           PREVIEW: ${{ inputs.preview || false }}
-          PREOPEN: ${{ github.event.schedule == '17 17 * * 1-5' }}
+          PREOPEN: ${{ inputs.preopen || false }}
           MORNING_AUDIT: ${{ github.event.schedule == '37 0 * * 1-6' || github.event.schedule == '16 1 * * 1-6' }}
           PYTHONPATH: src
           RCLONE_TPSLIMIT: '6'
@@ -96,11 +99,13 @@ jobs:
           CHECKS: ${{ steps.check.outputs.checks || 'runner' }}
           PREVIEW: ${{ inputs.preview || false }}
           OUTCOME: ${{ steps.check.outcome }}
+          EVENT: ${{ github.event_name }}
           RETRY: ${{ steps.check.outputs.retry }}
         run: |
           echo "Delivery · $STATUS · $CHECKS · runner $OUTCOME · preview $PREVIEW" >> "$GITHUB_STEP_SUMMARY"
           if [[ -n "$RETRY" ]]; then echo "Pre-open retry · $RETRY" >> "$GITHUB_STEP_SUMMARY"; fi
           if [[ "$STATUS" != verified ]]; then echo "::warning::Delivery $STATUS · $CHECKS"; fi
+          if [[ "$EVENT" == workflow_dispatch && "$STATUS" == failed ]]; then exit 1; fi
   incident:
     needs: check
     if: >-
