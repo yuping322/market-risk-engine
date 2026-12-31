@@ -69,6 +69,19 @@ def normalize(tables, index_code, weight_divisor, *, source=None):
 
     def dates(key):
         x = tables[key].copy()
+        # A single annual FullA partition may contain both legacy points
+        # and r6 fractions. Never infer the unit from magnitude or vendor.
+        if source == "fulla" and key == "stock_valuation" and "_unit_version" in x:
+            versions = x["_unit_version"]
+            fractional = versions.eq("shares-cny-ratio-v1").fillna(False)
+            if (versions.notna() & ~fractional).any():
+                raise ValueError("unknown FullA valuation unit version")
+            if fractional.any() and "turnover_ratio" in x:
+                if "turnover_ratio_unit" in x:
+                    verify_units(x.loc[fractional], {"turnover_ratio": "fraction"})
+                    x.loc[fractional, "turnover_ratio_unit"] = "percentage_points"
+                raw = pd.to_numeric(x["turnover_ratio"], errors="raise").astype(float)
+                x["turnover_ratio"] = raw.where(~fractional, raw * 100.0)
         verify_units(x, units["inputs"])
         for col in ["date", "fetch_date", "pub_date", "report_date", "in_date", "out_date"]:
             if col in x:

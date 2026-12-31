@@ -162,7 +162,8 @@ def test_repaired_intervals_and_whole_days():
     assert normalize(t, "000300.SH", 100, source="fulla").cap.iloc[3] == 1e8
 
 
-def test_history_pin_fails_closed(tmp_path):
+@pytest.mark.parametrize("unit,value", [("percentage_points", 5.0), ("ratio", 0.05)])
+def test_history_pin_fails_closed(tmp_path, unit, value):
     from market_risk_client import Store, sha
     from tools.revisions import pin, load_history, SOURCES
 
@@ -176,7 +177,7 @@ def test_history_pin_fails_closed(tmp_path):
         schema="fulla-history/1",
         membership="inclusive",
         cap_unit="CNY",
-        turnover_unit="percentage_points",
+        turnover_unit=unit,
         first=day,
         through=day,
         sessions=1,
@@ -193,7 +194,9 @@ def test_history_pin_fails_closed(tmp_path):
         if name == "industry":
             frame = frame.assign(industry_l1="TEST", in_date=pd.Timestamp(day), out_date=pd.NaT)
         else:
-            frame = frame.assign(date=pd.Timestamp(day), pub_date=pd.Timestamp(day), market_cap=1e6)
+            frame = frame.assign(
+                date=pd.Timestamp(day), pub_date=pd.Timestamp(day), market_cap=1e6, turnover_ratio=value
+            )
         frame.to_parquet(tmp, index=False)
         checksum = sha(tmp)
         version = "v_" + checksum[:24]
@@ -226,7 +229,16 @@ def test_history_pin_fails_closed(tmp_path):
     )
     (tmp_path / "history" / "CURRENT.json").write_text(json.dumps(dict(id=sid, sha256=sha(file))))
     revision = pin(store)
-    assert len(load_history(store, revision, day, day)["history_industry"]) == 4000
+    loaded = load_history(store, revision, day, day)
+    assert len(loaded["history_industry"]) == 4000
+    assert loaded["history_valuation"].turnover_ratio.eq(5.0).all()
+    assert revision["metadata"]["turnover_unit"] == unit
+    manifest = json.loads(file.read_text())
+    manifest["metadata"]["turnover_unit"] = "unknown"
+    file.write_text(json.dumps(manifest))
+    (tmp_path / "history" / "CURRENT.json").write_text(json.dumps(dict(id=sid, sha256=sha(file))))
+    with pytest.raises(ValueError, match="incompatible"):
+        pin(store)
     (folder / "data.parquet").write_bytes(b"wrong")
     with pytest.raises(ValueError, match="digest"):
         load_history(store, revision, day, day)
@@ -256,3 +268,26 @@ def test_main_lake_backdated_rows_are_not_observation_receipts():
     q = normalize(t, "000300.SH", 100, source="fulla")
     assert q.industry.fillna("-").tolist() == ["LEGACY", "RETIRED", "RETIRED", "-", "-", "ACTIVE", "-"]
     assert "out_date" not in q and q.attrs["repaired"]["reconstructed_industry_rows"] == 2
+
+
+def test_fulla_mixed_writer_versions_scale_fallback_only():
+    from tools.fulla import FIELDS
+
+    assert "_unit_version" in FIELDS["stock_valuation"].split()
+    t = tables()
+    t["stock_daily"]["turnover_rate"] = [0.05, np.nan, np.nan, 0.0, np.nan]
+    v = t["stock_valuation"]
+    tag = "shares-cny-ratio-v1"
+    v["_unit_version"] = [None, None, tag, tag, tag]
+    v["turnover_ratio"] = [5, 5, 0.05, 0.07, np.nan]
+    for _ in range(2):
+        result = normalize(t, "000300.SH", 100, source="fulla")
+        np.testing.assert_allclose(result.turnover, [5, 5, 0, np.nan])
+    assert v.turnover_ratio.iloc[2] == 0.05
+    v.loc[2, "_unit_version"] = "future-unit"
+    with pytest.raises(ValueError, match="unit"):
+        normalize(t, "000300.SH", 100, source="fulla")
+    v.loc[2, "_unit_version"] = tag
+    v["turnover_ratio_unit"] = "percentage_points"
+    with pytest.raises(ValueError, match="unit"):
+        normalize(t, "000300.SH", 100, source="fulla")

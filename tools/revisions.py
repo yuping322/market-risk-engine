@@ -28,7 +28,7 @@ def pin(store):
         or meta["schema"] != "fulla-history/1"
         or meta["membership"] != "inclusive"
         or meta["cap_unit"] != "CNY"
-        or meta["turnover_unit"] != "percentage_points"
+        or meta["turnover_unit"] not in ("percentage_points", "ratio")
         or meta["historical_reconstruction"] is not True
         or not timestamp(meta["observed_at"]) <= timestamp(doc["created_at"]) <= datetime.now(timezone.utc)
         or date.fromisoformat(meta["first"]) > date.fromisoformat(meta["through"])
@@ -93,8 +93,15 @@ def load_history(store, revision, start, end):
         or (next_start.notna() & (sectors.out_date.isna() | next_start.le(sectors.out_date))).any()
     ):
         raise ValueError("ambiguous membership history")
+    # The independent archive has no per-row version. Its
+    # manifest declares the input unit for the entire valuation partition.
+    valuation = values.loc[values.date.between(start, end)].copy()
+    if meta["turnover_unit"] == "ratio":
+        valuation["turnover_ratio"] = pd.to_numeric(valuation["turnover_ratio"], errors="raise") * 100.0
+    elif meta["turnover_unit"] != "percentage_points":
+        raise ValueError("unknown history turnover unit")
     return dict(
-        history_valuation=values.loc[values.date.between(start, end)].copy(),
+        history_valuation=valuation,
         history_industry=sectors[["symbol", "industry_l1", "in_date", "out_date"]],
         history_range=(pd.Timestamp(meta["first"]), pd.Timestamp(meta["through"])),
     )
