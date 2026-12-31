@@ -282,7 +282,8 @@ def test_fulla_mixed_writer_versions_scale_fallback_only():
     v["turnover_ratio"] = [5, 5, 0.05, 0.07, np.nan]
     for _ in range(2):
         result = normalize(t, "000300.SH", 100, source="fulla")
-        np.testing.assert_allclose(result.turnover, [5, 5, 0, np.nan])
+        np.testing.assert_allclose(result.turnover, [np.nan, 5, 0, np.nan])
+        assert result.turnover_source.tolist() == ["missing", "fulla", "quotes", "missing"]
     assert v.turnover_ratio.iloc[2] == 0.05
     v.loc[2, "_unit_version"] = "future-unit"
     with pytest.raises(ValueError, match="unit"):
@@ -291,3 +292,17 @@ def test_fulla_mixed_writer_versions_scale_fallback_only():
     v["turnover_ratio_unit"] = "percentage_points"
     with pytest.raises(ValueError, match="unit"):
         normalize(t, "000300.SH", 100, source="fulla")
+
+
+def test_fulla_unverified_turnover_is_not_a_legacy_partition():
+    t = tables()
+    t["stock_daily"]["turnover_rate"] = np.nan
+    v = t["stock_valuation"]
+    v["turnover_ratio"] = 5.0
+    # The old schema has a specified unit. A null row tag in the new
+    # schema instead means that the backfill could not verify its unit.
+    assert normalize(t, "000300.SH", 100, source="fulla").turnover.eq(5.0).all()
+    v["_unit_version"] = pd.NA
+    result = normalize(t, "000300.SH", 100, source="fulla")
+    assert result.turnover.isna().all()
+    assert result.cap.eq(1e8).all()
