@@ -38,7 +38,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     outputs:
       day: ${{ steps.check.outputs.day }}
       status: ${{ steps.check.outputs.status }}
@@ -97,12 +97,31 @@ jobs:
         env:
           STATUS: ${{ steps.check.outputs.status || 'unverified' }}
           CHECKS: ${{ steps.check.outputs.checks || 'runner' }}
+          JOINT_REASON: ${{ steps.check.outputs.joint_reason }}
+          JOINT_NOTE: ${{ steps.check.outputs.joint_note }}
           PREVIEW: ${{ inputs.preview || false }}
           OUTCOME: ${{ steps.check.outcome }}
           EVENT: ${{ github.event_name }}
           RETRY: ${{ steps.check.outputs.retry }}
         run: |
-          echo "Delivery · $STATUS · $CHECKS · runner $OUTCOME · preview $PREVIEW" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "### 每日交付复核"
+            if [[ "$OUTCOME" != success && "$STATUS" != failed ]]; then
+              echo "**检查或回执写入未完成，请核对失败步骤。**"
+            elif [[ "$STATUS" == verified ]]; then
+              echo "**公开简报、上游快照与双池版本核验通过。**"
+            elif [[ "$STATUS" == retrospective ]]; then
+              echo "**仅补查历史交付，当前已过期。**"
+            elif [[ "$STATUS" == warning ]]; then
+              echo "**存在预警，请查看检查项。**"
+            else
+              echo "**交付未确认，请暂停下游引用。**"
+            fi
+            if [[ -n "$JOINT_REASON" ]]; then echo "$JOINT_NOTE ($JOINT_REASON)"; fi
+            if [[ "$PREVIEW" == true ]]; then echo "本次为预览，不写入 Drive。"; fi
+            echo ""
+            echo "Delivery · $STATUS · $CHECKS · runner $OUTCOME · preview $PREVIEW"
+          } >> "$GITHUB_STEP_SUMMARY"
           if [[ -n "$RETRY" ]]; then echo "Pre-open retry · $RETRY" >> "$GITHUB_STEP_SUMMARY"; fi
           if [[ "$STATUS" != verified ]]; then echo "::warning::Delivery $STATUS · $CHECKS"; fi
           if [[ "$EVENT" == workflow_dispatch && "$STATUS" == failed ]]; then exit 1; fi

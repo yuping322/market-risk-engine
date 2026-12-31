@@ -148,6 +148,12 @@ def load_page(store, day, choices):
             )
         ):
             raise ValueError("unverified reading copy")
+        if status == "verified":
+            published = timestamp(item["published_at"]).astimezone(TZ)
+            expires = timestamp(meta["valid_until"]).astimezone(TZ)
+            if published >= expires:
+                raise ValueError("invalid reading interval")
+            data["publication"] = f"上海时间 {published:%Y-%m-%d %H:%M} 发布，{expires:%Y-%m-%d %H:%M} 到期"
         # Older reports already contain these exact rows in their text edition.
         pool = None
         for line in md.decode().splitlines():
@@ -173,7 +179,7 @@ def public_copy(folder, expected):
     return read_public(folder, datetime.now(TZ), expected, latest_only=True)
 
 
-def refresh(store, expected, start="", end="", public=None):
+def refresh(store, expected, start="", end="", public=None, *, upstream=None):
     if not store.remote or date.fromisoformat(expected).isoformat() != expected:
         raise ValueError("expected trading day required")
     root = entries(store.root)
@@ -198,6 +204,7 @@ def refresh(store, expected, start="", end="", public=None):
             latest = (data, links, extra)
         pdf = day + ".pdf"
         dates[day] = write_pdf(render(data, links, **extra), path + "/" + pdf, existing.get(pdf))
+    outcome = "ready"
     if public and (not latest or latest[0]["day"] < expected):
         bulletin = public_copy(public, expected)
         previous = None
@@ -211,11 +218,15 @@ def refresh(store, expected, start="", end="", public=None):
         html = index_page(bulletin, previous=previous, dates=dates, archive_id=root[ARCHIVE])
     elif latest:
         data, links, extra = latest
+        if upstream and data["day"] == expected and data["status"] == "verified":
+            if upstream.read("snapshots/CURRENT").decode().strip() != data["source"]:
+                extra["awaiting_revision"] = True
+                outcome = "awaiting_revision"
         html = render(data, links, expected=expected, dates=dates, archive_id=root[ARCHIVE], **extra)
     else:
         return "empty"
     write_pdf(html, store.root + "/" + HOME, root.get(HOME))
-    return "ready"
+    return outcome
 
 
 if __name__ == "__main__":
@@ -230,7 +241,12 @@ if __name__ == "__main__":
         raise ValueError("unsafe reading destination")
     public = Path("public") if os.environ.get("PUBLIC_READY") == "true" else None
     outcome = refresh(
-        target, os.environ["EXPECTED_DAY"], os.getenv("START", ""), os.getenv("END", ""), public
+        target,
+        os.environ["EXPECTED_DAY"],
+        os.getenv("START", ""),
+        os.getenv("END", ""),
+        public,
+        upstream=Store(source),
     )
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         print(f"reader={outcome}", file=out)

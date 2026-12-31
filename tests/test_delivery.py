@@ -231,6 +231,10 @@ def test_automated_delivery_and_rejection_of_manual(tmp_path):
         )
 
     assert check()["before_open"]
+    with pytest.raises(delivery.SourceChanged):
+        delivery.joint_check(
+            store, day, "new-backfill", "2024-03-19", timestamp("2024-03-19T08:50:00+08:00")
+        )
     pdf = store.path(folder + "broad.pdf")
     content = pdf.read_bytes()
     pdf.write_text("damaged")
@@ -338,3 +342,62 @@ def test_preopen_probe_only_repairs_missing_outputs_before_open(errors, expected
     assert delivery.preopen_retry(info, NOW.replace(hour=9, minute=30)) == "none"
     assert delivery.preopen_retry(dict(info, retrospective_as_of=DAY), NOW) == "none"
     assert delivery.preopen_retry(dict(info, upstream=None), NOW) == "none"
+
+
+@pytest.mark.parametrize("change", ["none", "source", "release", "backfill"])
+def test_live_inspection_checks_both_pointers_at_finish(tmp_path, lake, monkeypatch, change):
+    from tools import publish
+
+    store = Store(tmp_path / "risk")
+    monkeypatch.setattr(delivery, "public_check", lambda *args: NOW.isoformat())
+    monkeypatch.setattr(delivery, "weight_day", lambda *args: datetime.fromisoformat(DAY).date())
+    monkeypatch.setattr(
+        delivery,
+        "pin",
+        lambda _: dict(id="history", metadata=dict(through=DAY, observed_at=lake.created.isoformat())),
+    )
+
+    def joint(*args):
+        if change == "backfill":
+            raise delivery.SourceChanged("private-marker")
+        if change == "source":
+            brief.save(lake.store.path("snapshots/CURRENT"), "updated")
+        return dict(
+            id="first",
+            published_at=NOW.isoformat(),
+            before_open=True,
+            same_day=False,
+            valid_until=NOW.replace(hour=15).isoformat(),
+        )
+
+    monkeypatch.setattr(delivery, "joint_check", joint)
+    monkeypatch.setattr(
+        publish, "current", lambda _: (None, {"current": "second" if change == "release" else "first"})
+    )
+    info = delivery.inspect(lake, store, tmp_path, NOW)
+    if change == "none":
+        assert delivery.delivery_status(info, NOW) == "verified"
+        return
+    reason = "release_changed" if change == "release" else "source_changed"
+    assert info["errors"] == ["joint"] and "joint" not in info and info["joint_reason"] == reason
+    assert delivery.delivery_status(info, NOW) == "failed"
+    assert delivery.preopen_retry(info, NOW) == "daily"
+    delivery.archive(store, info, "12-1")
+    report = store.path("health/daily/2027/01/04/12-1/health.md").read_text()
+    assert delivery.JOINT_NOTES[reason] in report and "private-marker" not in report
+
+
+@pytest.mark.parametrize(
+    "exc,reason",
+    [
+        (ValueError("stale release"), "expired"),
+        (ValueError("wrong joint session"), "session"),
+        (FileNotFoundError("private-path"), "missing"),
+        (delivery.CorruptObject("private-hash"), "damaged"),
+        (KeyError("private-field"), "invalid"),
+        (RuntimeError("private-error"), "invalid"),
+    ],
+)
+def test_only_fixed_joint_reasons_leave_runner(exc, reason):
+    assert delivery.joint_reason(exc) == reason
+    assert "private" not in delivery.JOINT_NOTES[reason]

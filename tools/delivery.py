@@ -12,6 +12,32 @@ from .fulla import Lake, PendingSource
 from .revisions import pin
 
 
+class SourceChanged(ValueError):
+    """A readable release belongs to another upstream snapshot."""
+
+
+JOINT_NOTES = {
+    "source_changed": "上游快照已变化。等待同一交易日重算和复核，暂停引用旧版。",
+    "release_changed": "检查期间联合版本已更新。请以新版巡检为准。",
+    "expired": "联合版本已过期，只能查阅历史资料。",
+    "session": "联合版本与应到交易日不一致，请检查当日报告。",
+    "missing": "未找到可见版本或所需文件，请核对发布记录。",
+    "damaged": "文件摘要不一致，需重建并复核。",
+    "invalid": "未能确认双池数据、报告或发布凭证，请暂停引用。",
+}
+
+
+def joint_reason(exc):
+    # Never copy exception messages, Drive paths or snapshot IDs to Actions.
+    if isinstance(exc, SourceChanged):
+        return "source_changed"
+    if isinstance(exc, CorruptObject):
+        return "damaged"
+    if isinstance(exc, FileNotFoundError) or type(exc) is LookupError:
+        return "missing"
+    return {"stale release": "expired", "wrong joint session": "session"}.get(str(exc), "invalid")
+
+
 def public_check(root, day, now):
     return read_public(root, now, day)["checked_at"]
 
@@ -59,11 +85,12 @@ def joint_check(store, day, source, next_day, now):
 
     clients = open_joint(store.root, expected_day=day, cache=store.cache, as_of=now.isoformat())
     record = clients["broad"].record
+    if record["source"] != source:
+        raise SourceChanged("source snapshot changed")
     meta = report_check(store, record)
     published = timestamp(record["published_at"]).astimezone(TZ)
     if (
-        record["source"] != source
-        or simulated(record)
+        simulated(record)
         or simulated(meta)
         or meta["repository"] != "yuping322/market-risk-engine"
         or meta["event"] not in ("schedule", "repository_dispatch")
@@ -140,7 +167,9 @@ def inspect(lake, store, public, now, *, morning=False):
             info[key] = operation()
         except PendingSource:
             errors.append("upstream_pending" if key == "upstream" else key)
-        except Exception:
+        except Exception as exc:
+            if key == "joint":
+                info["joint_reason"] = joint_reason(exc)
             errors.append(key)
 
     check("upstream", lambda: lake.confirm(day, as_of))
@@ -172,6 +201,21 @@ def inspect(lake, store, public, now, *, morning=False):
 
     check("weights", expiry)
     check("history", history)
+    # A live check can take several minutes. Never certify a superseded
+    # snapshot or a different CURRENT than the one whose files we checked.
+    if "joint" in info and "upstream" in info and "retrospective_as_of" not in info:
+        from .publish import current
+
+        try:
+            if current(store)[1].get("current") != info["joint"]["id"]:
+                info["joint_reason"] = "release_changed"
+            elif lake.store.read("snapshots/CURRENT").decode().strip() != lake.id:
+                info["joint_reason"] = "source_changed"
+        except Exception:
+            info["joint_reason"] = "invalid"
+        if "joint_reason" in info:
+            errors.append("joint")
+            del info["joint"]
     return info
 
 
@@ -209,6 +253,8 @@ def archive(store, info, run):
             ]
         else:
             lines.append("- 联合版本未通过核验，请暂停下游引用。")
+            if "joint_reason" in info:
+                lines.append("- " + JOINT_NOTES[info["joint_reason"]])
         if "weights" in info:
             weights = info["weights"]
             lines.append(f"- 中证 1000 权重日期　{weights['day']}，可沿用至 {weights['valid_through']}。")
@@ -276,6 +322,9 @@ def main():
     info.update(schema="delivery-health/1", status=status, revision=os.environ["GITHUB_SHA"])
     output("status", status)
     output("checks", ",".join(info["errors"] + info["warnings"]) or "ok")
+    if "joint_reason" in info:
+        output("joint_reason", info["joint_reason"])
+        output("joint_note", JOINT_NOTES[info["joint_reason"]])
     if os.environ.get("PREVIEW") == "false":
         archive(store, info, os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"])
         if info["errors"]:

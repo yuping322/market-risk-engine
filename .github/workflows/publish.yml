@@ -213,6 +213,7 @@ jobs:
             not_due) note="本次无需发布" ;;
             *) note="未确认交付，请先查看失败步骤" ;;
           esac
+          if [[ "$DESK" == awaiting_revision ]]; then note="上游已更新，当前看板为旧版，请暂停引用"; fi
           {
             echo "### Drive 交付 · 应到交易日 ${DAY:-未确认}"
             echo ""
@@ -220,15 +221,36 @@ jobs:
             echo ""
             case "$DESK" in
               ready) echo "阅读入口已刷新。Drive 搜索 \`00-每日看板.pdf\`，按日期查看 \`01-按日查看\`。先核对页首日期和版本标签。" ;;
+              awaiting_revision) echo "看板已标为等待重算，按日档案保留原始发布时间。" ;;
               empty) echo "暂无可用的日报或回放材料。" ;;
               failure) echo "阅读入口刷新失败，请勿把旧看板当成今日结果。" ;;
               *) echo "本次未刷新阅读入口。" ;;
             esac
           } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$DESK" == awaiting_revision ]]; then
+            echo "::warning::Upstream changed, wait for a matching daily release."
+            if [[ "$RESULT" == verified_current || "$RESULT" == verified_existing ]]; then exit 1; fi
+          fi
           if [[ "$RESULT" == *observation_only ]]; then
             echo "::warning::Observation only. Full research and risk pointers were not advanced."
             if [[ "$RESULT" == verified_observation_only ]]; then exit 1; fi
           fi
+  confirm_delivery:
+    needs: [session, bulletin, drive]
+    if: >-
+      success() && inputs.mode == 'daily' && !inputs.preview && !inputs.reader_only &&
+      contains(fromJSON('["schedule","repository_dispatch"]'), github.event_name) &&
+      (needs.drive.outputs.status == 'verified_current' ||
+       (github.event_name == 'repository_dispatch' && needs.drive.outputs.status == 'verified_existing'))
+    uses: ./.github/workflows/delivery-health.yml
+    permissions:
+      contents: read
+      issues: write
+    with:
+      session_only: false
+      preview: false
+    secrets:
+      RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
   incident:
     needs: [session, bulletin, drive]
     if: >-

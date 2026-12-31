@@ -186,3 +186,54 @@ def test_index_bridge_is_dated_and_replaced_in_place(tmp_path, monkeypatch):
     monkeypatch.setattr(reader, "public_copy", lambda *args: pytest.fail("must prefer the research copy"))
     reader.refresh(store, day, public=tmp_path)
     assert writes[-2] == (day, store.root + "/" + reading.ARCHIVE + "/" + day + ".pdf", "pinned")
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_reader_marks_superseded_home_and_preserves_dated_copy(tmp_path, monkeypatch, changed):
+    from market_risk_client import sha
+
+    store = Store(tmp_path / "drive")
+    upstream = Store(tmp_path / "lake")
+    brief.save(upstream.path("snapshots/CURRENT"), "v2" if changed else "v1")
+    ident = f"daily-{DAY}-123-1"
+    item = dict(
+        id=ident,
+        source="v1",
+        published_at="2026-12-28T20:28:57Z",
+        path=f"releases/2026/12/28/{ident}/manifest.json",
+    )
+    folder = reader.directory(DAY, item)
+    values = dict(benchmark=-0.01, breadth=0.42, vol20=0.014)
+    meta = dict(id=ident, day=DAY, source="v1", status="verified", mode="daily")
+    brief.save(
+        store.path(folder + "/market.json"),
+        dict(
+            meta,
+            research_only=True,
+            checked_at=DAY + "T23:00:00+08:00",
+            universes={"broad": values, "csi1000": values},
+        ),
+    )
+    brief.save(store.path(folder + "/market.md"), "report")
+    files = {
+        folder + "/" + name: sha(store.path(folder + "/" + name)) for name in ("market.md", "market.json")
+    }
+    brief.save(store.path(item["path"]), dict(meta, files=files, valid_until="2026-12-29T15:00:00+08:00"))
+    item["sha256"] = sha(store.path(item["path"]))
+    monkeypatch.setattr(reader, "sources", lambda *_: {DAY: {"verified": item}})
+    monkeypatch.setattr(
+        reader, "entries", lambda *_: {reading.ARCHIVE: "archive", "market.md": "md", "market.json": "js"}
+    )
+    pages = []
+    monkeypatch.setattr(reader, "write_pdf", lambda html, *args: pages.append(html) or "id")
+
+    class Remote:
+        root = "remote:drive"
+        remote = True
+        read = store.read
+        path = store.path
+
+    result = reader.refresh(Remote(), DAY, upstream=upstream)
+    assert result == ("awaiting_revision" if changed else "ready")
+    assert "2026-12-29 04:28 发布" in pages[0] and "2026-12-29 15:00 到期" in pages[0]
+    assert "等待重算" not in pages[0] and ("等待重算" in pages[1]) == changed

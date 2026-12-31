@@ -190,7 +190,17 @@ def index_page(data, *, dates=None, archive_id=None, previous=None):
     </article></body></html>"""
 
 
-def render(data, links, *, expected=None, dates=None, archive_id=None, alternate=None, industries=None):
+def render(
+    data,
+    links,
+    *,
+    expected=None,
+    dates=None,
+    archive_id=None,
+    alternate=None,
+    industries=None,
+    awaiting_revision=False,
+):
     day, status, pools = data["day"], data["status"], data["universes"]
     title = TITLES[status]
     notice = {
@@ -198,9 +208,14 @@ def render(data, links, *, expected=None, dates=None, archive_id=None, alternate
         "partial": "行业或估值覆盖不足。只展示可核验的观测，未发布完整模型。",
         "replay": "事后重建，仅供复盘。该页不能证明当日可见，也不能替代正式日报。",
     }[status]
+    if status == "verified" and data.get("publication"):
+        notice = escape(data["publication"]) + "。上游更新后须等复核通过。"
     if expected and day != expected:
         notice = f"应到 {escape(expected)}，尚无该日正式报告。下方为 {escape(day)} 的资料。"
     badge = "good" if status == "verified" and (not expected or day == expected) else "caution"
+    if awaiting_revision:
+        title, badge = "等待重算", "caution"
+        notice = "上游数据已更新。以下为更新前的结果，请暂停引用，等待新版通过复核。"
     a, b = [metrics(pools[k]) for k in POOLS]
     cards = "".join(
         f"<div><small>{label}</small><b>{pct(val, signed)}</b></div>"
